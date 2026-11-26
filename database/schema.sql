@@ -1,0 +1,37 @@
+CREATE TABLE users (
+    user_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name  VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE
+);
+
+CREATE TABLE tasks (
+    task_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    description TEXT,
+    priority SMALLINT NOT NULL CHECK (priority BETWEEN 1 AND 3),
+    deadline TIMESTAMP NOT NULL,
+    estimated_duration_minutes INTEGER NOT NULL
+        CHECK (estimated_duration_minutes > 0),
+    status VARCHAR(20) NOT NULL DEFAULT 'todo'
+        CHECK (status IN ('todo', 'in_progress', 'completed'))
+);
+
+CREATE TABLE fixed_blocks (
+    fixed_block_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    start_datetime TIMESTAMP NOT NULL,
+    end_datetime TIMESTAMP NOT NULL,
+    CHECK (end_datetime > start_datetime)
+);
+
+CREATE TABLE planned_blocks (
+    planned_block_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    task_id BIGINT NOT NULL UNIQUE REFERENCES tasks(task_id) ON DELETE CASCADE,
+    start_datetime TIMESTAMP NOT NULL,
+    end_datetime TIMESTAMP NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'suggested'
+        CHECK (status IN ('suggested', 'accepted')),
+    CHECK (end_datetime > start_datetime)
+);
