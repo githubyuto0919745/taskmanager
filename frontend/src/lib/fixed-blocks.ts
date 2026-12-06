@@ -1,14 +1,24 @@
+export type RepeatFrequency = 'none' | 'daily' | 'weekly';
+
 export type FixedBlock = {
   fixed_block_id: number;
   user_id: number;
   title: string;
   start_datetime: string;
   end_datetime: string;
+  repeat_frequency: RepeatFrequency;
+  repeat_days: number[];
+  repeat_until: string | null;
 };
 
 export type CreateFixedBlockInput = Pick<
   FixedBlock,
-  'title' | 'start_datetime' | 'end_datetime'
+  | 'title'
+  | 'start_datetime'
+  | 'end_datetime'
+  | 'repeat_frequency'
+  | 'repeat_days'
+  | 'repeat_until'
 >;
 
 const apiBaseUrl = process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000';

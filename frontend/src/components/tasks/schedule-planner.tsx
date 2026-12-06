@@ -2,23 +2,17 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
-  RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AuthForm } from '@/components/auth/auth-form';
-import { taskColors as colors } from '@/constants/task-theme';
 import {
-  createFixedBlock,
-  getFixedBlocks,
-  type FixedBlock,
-} from '@/lib/fixed-blocks';
-import { signOut } from '@/lib/auth';
+  DateTimeInput,
+  dateTimeInputHint,
+  isCompleteDateTime,
+} from '@/components/date-time-input';
+import { taskColors as colors } from '@/constants/task-theme';
 import { useAuth } from '@/lib/auth-context';
 import {
   acceptScheduleSuggestion,
@@ -73,27 +67,24 @@ function formatDateTime(value: string) {
   });
 }
 
-export default function ScheduleScreen() {
-  const { session, setSession } = useAuth();
+type SchedulePlannerProps = {
+  onScheduleUpdated?: () => void;
+};
+
+export function SchedulePlanner({ onScheduleUpdated }: SchedulePlannerProps) {
+  const { session } = useAuth();
   const [defaultWindow] = useState(createDefaultWindow);
   const [plannedBlocks, setPlannedBlocks] = useState<PlannedBlock[]>([]);
-  const [fixedBlocks, setFixedBlocks] = useState<FixedBlock[]>([]);
   const [suggestions, setSuggestions] = useState<ScheduleSuggestion[]>([]);
   const [unscheduledTasks, setUnscheduledTasks] = useState<UnscheduledTask[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isCreatingFixedBlock, setIsCreatingFixedBlock] = useState(false);
   const [acceptingTaskId, setAcceptingTaskId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [fixedBlockMessage, setFixedBlockMessage] = useState<string | null>(null);
   const [startInput, setStartInput] = useState(defaultWindow.start);
   const [endInput, setEndInput] = useState(defaultWindow.end);
-  const [fixedTitleInput, setFixedTitleInput] = useState('');
-  const [fixedStartInput, setFixedStartInput] = useState(defaultWindow.start);
-  const [fixedEndInput, setFixedEndInput] = useState(defaultWindow.end);
-
   const loadScheduleData = useCallback(async (refresh = false) => {
     if (!session) {
       return;
@@ -107,17 +98,12 @@ export default function ScheduleScreen() {
     setError(null);
 
     try {
-      const [planned, fixed] = await Promise.all([
-        getPlannedSchedule(session.access_token),
-        getFixedBlocks(session.access_token),
-      ]);
-      setPlannedBlocks(planned);
-      setFixedBlocks(fixed);
+      setPlannedBlocks(await getPlannedSchedule(session.access_token));
     } catch (loadError) {
       setError(
         loadError instanceof Error
           ? loadError.message
-          : 'Could not load your schedule and fixed commitments.',
+          : 'Could not load your accepted schedule.',
       );
     } finally {
       setIsLoading(false);
@@ -134,13 +120,9 @@ export default function ScheduleScreen() {
     let isActive = true;
     async function loadInitialPlan() {
       try {
-        const [blocks, fixed] = await Promise.all([
-          getPlannedSchedule(accessToken),
-          getFixedBlocks(accessToken),
-        ]);
+        const blocks = await getPlannedSchedule(accessToken);
         if (isActive) {
           setPlannedBlocks(blocks);
-          setFixedBlocks(fixed);
         }
       } catch (loadError) {
         if (isActive) {
@@ -163,59 +145,6 @@ export default function ScheduleScreen() {
     };
   }, [session]);
 
-  const handleCreateFixedBlock = async () => {
-    setActionError(null);
-    setFixedBlockMessage(null);
-
-    if (!session) {
-      return;
-    }
-    if (!fixedTitleInput.trim()) {
-      setActionError('Enter a title for this fixed commitment.');
-      return;
-    }
-    if (!fixedStartInput.trim() || Number.isNaN(Date.parse(fixedStartInput))) {
-      setActionError('Enter a valid start time, such as 2026-12-10T09:00.');
-      return;
-    }
-    if (!fixedEndInput.trim() || Number.isNaN(Date.parse(fixedEndInput))) {
-      setActionError('Enter a valid end time, such as 2026-12-10T10:00.');
-      return;
-    }
-    if (new Date(fixedEndInput) <= new Date(fixedStartInput)) {
-      setActionError('The commitment end time must be after its start time.');
-      return;
-    }
-
-    setIsCreatingFixedBlock(true);
-    try {
-      const createdBlock = await createFixedBlock(session.access_token, {
-        title: fixedTitleInput.trim(),
-        start_datetime: fixedStartInput,
-        end_datetime: fixedEndInput,
-      });
-      setFixedBlocks((current) =>
-        [...current, createdBlock].sort(
-          (first, second) =>
-            new Date(first.start_datetime).getTime() -
-            new Date(second.start_datetime).getTime(),
-        ),
-      );
-      setFixedTitleInput('');
-      setSuggestions([]);
-      setUnscheduledTasks([]);
-      setFixedBlockMessage('Commitment saved. Generate the schedule again to account for it.');
-    } catch (createError) {
-      setActionError(
-        createError instanceof Error
-          ? createError.message
-          : 'Could not save this fixed commitment.',
-      );
-    } finally {
-      setIsCreatingFixedBlock(false);
-    }
-  };
-
   const handleGenerate = async () => {
     setError(null);
     setActionError(null);
@@ -223,11 +152,11 @@ export default function ScheduleScreen() {
     if (!session) {
       return;
     }
-    if (!startInput.trim() || Number.isNaN(Date.parse(startInput))) {
+    if (!isCompleteDateTime(startInput)) {
       setActionError('Enter a valid start time, such as 2026-12-10T09:00.');
       return;
     }
-    if (!endInput.trim() || Number.isNaN(Date.parse(endInput))) {
+    if (!isCompleteDateTime(endInput)) {
       setActionError('Enter a valid end time, such as 2026-12-10T17:00.');
       return;
     }
@@ -272,6 +201,7 @@ export default function ScheduleScreen() {
       setUnscheduledTasks((current) =>
         current.filter((item) => item.task_id !== suggestion.task_id),
       );
+      onScheduleUpdated?.();
     } catch (acceptError) {
       setActionError(
         acceptError instanceof Error
@@ -283,164 +213,60 @@ export default function ScheduleScreen() {
     }
   };
 
-  const handleSignOut = async () => {
-    if (!session) {
-      return;
-    }
-
-    try {
-      await signOut(session.access_token);
-      setSession(null);
-      setPlannedBlocks([]);
-      setFixedBlocks([]);
-      setSuggestions([]);
-      setUnscheduledTasks([]);
-    } catch (signOutError) {
-      setActionError(
-        signOutError instanceof Error
-          ? signOutError.message
-          : 'Could not sign out.',
-      );
-    }
-  };
-
   if (!session) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <AuthForm onAuthenticated={setSession} />
-      </SafeAreaView>
-    );
+    return null;
   }
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={() => void loadScheduleData(true)}
-            tintColor={colors.accent}
-          />
-        }>
+  const content = (
+    <View style={styles.content}>
         <View style={styles.header}>
           <View style={styles.headerCopy}>
             <Text style={styles.eyebrow}>TASK MANAGER</Text>
-            <Text style={styles.title}>Schedule</Text>
-            <Text style={styles.subtitle}>Build a plan and accept the slots that work for you.</Text>
+            <Text style={styles.title}>Plan task time</Text>
+            <Text style={styles.subtitle}>
+              Review suggested work times for your tasks and accept the ones that fit.
+            </Text>
           </View>
           <Pressable
             accessibilityRole="button"
-            onPress={() => void handleSignOut()}
-            style={({ pressed }) => [styles.signOutButton, pressed && styles.pressed]}>
-            <Text style={styles.signOutButtonText}>Sign out</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.panel}>
-          <Text style={styles.panelTitle}>Fixed commitments</Text>
-          <Text style={styles.hint}>
-            Add appointments or other busy times so the scheduler leaves them free.
-          </Text>
-          <View>
-            <Text style={styles.label}>Title</Text>
-            <TextInput
-              accessibilityLabel="Fixed commitment title"
-              maxLength={200}
-              onChangeText={setFixedTitleInput}
-              placeholder="Class, work, appointment…"
-              placeholderTextColor={colors.placeholder}
-              style={styles.input}
-              value={fixedTitleInput}
-            />
-          </View>
-          <View style={styles.timeFields}>
-            <View style={styles.timeField}>
-              <Text style={styles.label}>Start</Text>
-              <TextInput
-                accessibilityLabel="Fixed commitment start time"
-                onChangeText={setFixedStartInput}
-                placeholder="2026-12-10T09:00"
-                placeholderTextColor={colors.placeholder}
-                style={styles.input}
-                value={fixedStartInput}
-              />
-            </View>
-            <View style={styles.timeField}>
-              <Text style={styles.label}>End</Text>
-              <TextInput
-                accessibilityLabel="Fixed commitment end time"
-                onChangeText={setFixedEndInput}
-                placeholder="2026-12-10T10:00"
-                placeholderTextColor={colors.placeholder}
-                style={styles.input}
-                value={fixedEndInput}
-              />
-            </View>
-          </View>
-          {fixedBlockMessage ? (
-            <Text style={styles.success}>{fixedBlockMessage}</Text>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            disabled={isCreatingFixedBlock}
-            onPress={() => void handleCreateFixedBlock()}
+            disabled={isLoading || isRefreshing}
+            onPress={() => void loadScheduleData(true)}
             style={({ pressed }) => [
-              styles.secondaryButton,
-              (pressed || isCreatingFixedBlock) && styles.pressed,
+              styles.refreshButton,
+              (pressed || isLoading || isRefreshing) && styles.pressed,
             ]}>
-            <Text style={styles.secondaryButtonText}>
-              {isCreatingFixedBlock ? 'Saving…' : 'Add commitment'}
+            <Text style={styles.refreshButtonText}>
+              {isRefreshing ? 'Refreshing…' : 'Refresh'}
             </Text>
           </Pressable>
-
-          <View style={styles.subsectionHeader}>
-            <Text style={styles.subsectionTitle}>Saved commitments</Text>
-            <Text style={styles.count}>{fixedBlocks.length}</Text>
-          </View>
-          {fixedBlocks.length === 0 ? (
-            <Text style={styles.itemHint}>No fixed commitments yet.</Text>
-          ) : (
-            <View style={styles.list}>
-              {fixedBlocks.map((block) => (
-                <View key={block.fixed_block_id} style={styles.fixedBlockCard}>
-                  <Text style={styles.itemTitle}>{block.title}</Text>
-                  <Text style={styles.itemTime}>
-                    {formatDateTime(block.start_datetime)} – {formatDateTime(block.end_datetime)}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          )}
         </View>
 
         <View style={styles.panel}>
-          <Text style={styles.panelTitle}>Plan a time window</Text>
-          <Text style={styles.hint}>Use YYYY-MM-DDTHH:MM. Times use your local timezone.</Text>
+          <Text style={styles.panelTitle}>Find task times</Text>
+          <Text style={styles.hint}>
+            Choose the dates to search. Repeating schedules are kept free automatically.
+          </Text>
           <View style={styles.timeFields}>
             <View style={styles.timeField}>
               <Text style={styles.label}>Start</Text>
-              <TextInput
+              <DateTimeInput
                 accessibilityLabel="Schedule start time"
                 onChangeText={setStartInput}
                 placeholder="2026-12-10T09:00"
-                placeholderTextColor={colors.placeholder}
-                style={styles.input}
                 value={startInput}
               />
             </View>
             <View style={styles.timeField}>
               <Text style={styles.label}>End</Text>
-              <TextInput
+              <DateTimeInput
                 accessibilityLabel="Schedule end time"
                 onChangeText={setEndInput}
                 placeholder="2026-12-10T17:00"
-                placeholderTextColor={colors.placeholder}
-                style={styles.input}
                 value={endInput}
               />
             </View>
           </View>
+          <Text style={styles.hint}>{dateTimeInputHint}</Text>
           <Pressable
             accessibilityRole="button"
             disabled={isGenerating}
@@ -450,7 +276,7 @@ export default function ScheduleScreen() {
               (pressed || isGenerating) && styles.pressed,
             ]}>
             <Text style={styles.primaryButtonText}>
-              {isGenerating ? 'Generating…' : 'Generate schedule'}
+              {isGenerating ? 'Finding task slots…' : 'Suggest task slots'}
             </Text>
           </Pressable>
         </View>
@@ -459,7 +285,7 @@ export default function ScheduleScreen() {
         {error ? <Text style={styles.error}>{error}</Text> : null}
 
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Accepted schedule</Text>
+          <Text style={styles.sectionTitle}>Accepted task slots</Text>
           <Text style={styles.count}>{plannedBlocks.length}</Text>
         </View>
         {isLoading ? (
@@ -485,7 +311,7 @@ export default function ScheduleScreen() {
         )}
 
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Suggestions</Text>
+          <Text style={styles.sectionTitle}>Suggested task slots</Text>
           <Text style={styles.count}>{suggestions.length}</Text>
         </View>
         {suggestions.length === 0 ? (
@@ -536,23 +362,14 @@ export default function ScheduleScreen() {
             </View>
           </>
         ) : null}
-      </ScrollView>
-    </SafeAreaView>
+    </View>
   );
+
+  return content;
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
   content: {
-    width: '100%',
-    maxWidth: 760,
-    alignSelf: 'center',
-    paddingHorizontal: 22,
-    paddingTop: 24,
-    paddingBottom: 40,
     gap: 18,
   },
   header: {
@@ -583,17 +400,15 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     marginTop: 6,
   },
-  signOutButton: {
+  refreshButton: {
     minHeight: 40,
     paddingHorizontal: 12,
     justifyContent: 'center',
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.accentLight,
   },
-  signOutButtonText: {
-    color: colors.muted,
+  refreshButtonText: {
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '700',
   },
@@ -607,25 +422,14 @@ const styles = StyleSheet.create({
   },
   panelTitle: {
     color: colors.text,
-    fontSize: 17,
+    fontSize: 19,
     fontWeight: '700',
   },
   hint: {
     color: colors.muted,
-    fontSize: 12,
-    lineHeight: 18,
+    fontSize: 13,
+    lineHeight: 20,
     marginTop: -8,
-  },
-  subsectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 2,
-  },
-  subsectionTitle: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '700',
   },
   timeFields: {
     flexDirection: 'row',
@@ -636,7 +440,7 @@ const styles = StyleSheet.create({
   },
   label: {
     color: colors.text,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
     marginBottom: 7,
   },
@@ -649,7 +453,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     color: colors.text,
     backgroundColor: colors.surface,
-    fontSize: 12,
+    fontSize: 14,
   },
   primaryButton: {
     minHeight: 46,
@@ -662,19 +466,6 @@ const styles = StyleSheet.create({
   primaryButtonText: {
     color: colors.surface,
     fontSize: 14,
-    fontWeight: '700',
-  },
-  secondaryButton: {
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.accentLight,
-    borderRadius: 13,
-    paddingHorizontal: 16,
-  },
-  secondaryButtonText: {
-    color: colors.accent,
-    fontSize: 13,
     fontWeight: '700',
   },
   pressed: {
@@ -705,12 +496,6 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     padding: 16,
     gap: 8,
-  },
-  fixedBlockCard: {
-    backgroundColor: colors.background,
-    borderRadius: 12,
-    padding: 12,
-    gap: 6,
   },
   unscheduledCard: {
     backgroundColor: colors.surface,
@@ -767,10 +552,5 @@ const styles = StyleSheet.create({
   error: {
     color: '#B42318',
     fontSize: 13,
-  },
-  success: {
-    color: colors.green,
-    fontSize: 12,
-    lineHeight: 18,
   },
 });

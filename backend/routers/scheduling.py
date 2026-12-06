@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from auth import CurrentUser, get_current_user
 from database import engine
+from recurrence import expand_fixed_block_occurrences
 
 router = APIRouter(tags=["scheduling"])
 
@@ -143,17 +144,12 @@ def generate_schedule(
 
         fixed_block_rows = connection.execute(
             text("""
-                SELECT start_datetime, end_datetime
+                SELECT start_datetime, end_datetime,
+                       repeat_frequency, repeat_until
                 FROM fixed_blocks
                 WHERE user_id = :user_id
-                  AND start_datetime < :end_datetime
-                  AND end_datetime > :start_datetime
             """),
-            {
-                "user_id": current_user.user_id,
-                "start_datetime": request.start_datetime,
-                "end_datetime": request.end_datetime,
-            },
+            {"user_id": current_user.user_id},
         ).mappings().all()
 
         planned_block_rows = connection.execute(
@@ -175,10 +171,11 @@ def generate_schedule(
         for row in task_rows
         if row["task_id"] not in accepted_task_ids
     ]
-    busy_blocks = [
-        (row["start_datetime"], row["end_datetime"])
-        for row in fixed_block_rows
-    ]
+    busy_blocks = expand_fixed_block_occurrences(
+        [dict(row) for row in fixed_block_rows],
+        request.start_datetime,
+        request.end_datetime,
+    )
     busy_blocks.extend(
         (row["start_datetime"], row["end_datetime"])
         for row in planned_block_rows
@@ -250,22 +247,25 @@ def accept_schedule(
                 detail="Task already has a planned block",
             )
 
-        fixed_block_conflict = connection.execute(
+        fixed_block_rows = connection.execute(
             text("""
-                SELECT fixed_block_id
+                SELECT start_datetime, end_datetime,
+                       repeat_frequency, repeat_until
                 FROM fixed_blocks
                 WHERE user_id = :user_id
-                  AND start_datetime < :end_datetime
-                  AND end_datetime > :start_datetime
-                LIMIT 1
             """),
-            {
-                "user_id": current_user.user_id,
-                "start_datetime": request.start_datetime,
-                "end_datetime": request.end_datetime,
-            },
-        ).scalar_one_or_none()
-        if fixed_block_conflict is not None:
+            {"user_id": current_user.user_id},
+        ).mappings().all()
+        fixed_occurrences = expand_fixed_block_occurrences(
+            [dict(row) for row in fixed_block_rows],
+            request.start_datetime,
+            request.end_datetime,
+        )
+        if any(
+            fixed_start < request.end_datetime
+            and fixed_end > request.start_datetime
+            for fixed_start, fixed_end in fixed_occurrences
+        ):
             raise HTTPException(
                 status_code=409,
                 detail="The scheduled slot overlaps a fixed block",

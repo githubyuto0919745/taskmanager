@@ -1,7 +1,19 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 
-import { createTask, type Task } from '@/lib/tasks';
+import {
+  DateTimeInput,
+  dateTimeInputHint,
+  isCompleteDateTime,
+} from '@/components/date-time-input';
+import { taskCategories, taskCategoryColors } from '@/constants/task-categories';
+import { type TaskSuggestion } from '@/lib/ai-task-suggestions';
+import {
+  createTask,
+  updateTask,
+  type Task,
+  type TaskCategory,
+} from '@/lib/tasks';
 import { taskFormStyles as styles } from '@/components/tasks/task-form.styles';
 import { taskColors } from '@/constants/task-theme';
 
@@ -13,20 +25,82 @@ const priorityLabels: Record<Task['priority'], string> = {
 
 type TaskFormProps = {
   accessToken: string;
-  onTaskCreated: (task: Task) => void;
-};
+} & (
+  | {
+      mode: 'create';
+      embedded?: boolean;
+      prefill?: TaskSuggestion | null;
+      onTaskCreated: (task: Task) => void;
+    }
+  | {
+      mode: 'edit';
+      task: Task;
+      onTaskUpdated: (task: Task) => void;
+      onCancel: () => void;
+    }
+);
 
-export function TaskForm({ accessToken, onTaskCreated }: TaskFormProps) {
-  const [isCreating, setIsCreating] = useState(false);
+function toDeadlineInput(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value.slice(0, 16);
+  }
+
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function TaskForm(props: TaskFormProps) {
+  const taskBeingEdited = props.mode === 'edit' ? props.task : null;
+  const taskSuggestion =
+    props.mode === 'create' ? props.prefill ?? null : null;
+  const isEmbedded = props.mode === 'create' && props.embedded === true;
+  const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formMessage, setFormMessage] = useState<string | null>(null);
-  const [titleInput, setTitleInput] = useState('');
-  const [descriptionInput, setDescriptionInput] = useState('');
-  const [priorityInput, setPriorityInput] = useState<Task['priority']>(2);
-  const [deadlineInput, setDeadlineInput] = useState('');
-  const [durationInput, setDurationInput] = useState('');
+  const [titleInput, setTitleInput] = useState(
+    taskBeingEdited?.title ?? taskSuggestion?.title ?? '',
+  );
+  const [descriptionInput, setDescriptionInput] = useState(
+    taskBeingEdited?.description ?? taskSuggestion?.description ?? '',
+  );
+  const [categoryInput, setCategoryInput] = useState<TaskCategory>(
+    taskBeingEdited?.category ?? 'Other',
+  );
+  const [isCategoryMenuOpen, setIsCategoryMenuOpen] = useState(false);
+  const [priorityInput, setPriorityInput] = useState<Task['priority']>(
+    taskBeingEdited?.priority ?? taskSuggestion?.priority ?? 2,
+  );
+  const [deadlineInput, setDeadlineInput] = useState(
+    taskBeingEdited
+      ? toDeadlineInput(taskBeingEdited.deadline)
+      : taskSuggestion
+        ? toDeadlineInput(taskSuggestion.deadline)
+        : '',
+  );
+  const [durationInput, setDurationInput] = useState(
+    taskBeingEdited
+      ? String(taskBeingEdited.estimated_duration_minutes)
+      : taskSuggestion
+        ? String(taskSuggestion.estimated_duration_minutes)
+        : '',
+  );
 
-  const handleCreateTask = async () => {
+  useEffect(() => {
+    if (!taskSuggestion) {
+      return;
+    }
+
+    setTitleInput(taskSuggestion.title);
+    setDescriptionInput(taskSuggestion.description);
+    setPriorityInput(taskSuggestion.priority);
+    setDeadlineInput(toDeadlineInput(taskSuggestion.deadline));
+    setDurationInput(String(taskSuggestion.estimated_duration_minutes));
+    setFormError(null);
+    setFormMessage('Review the suggested details, then add the task when ready.');
+  }, [taskSuggestion]);
+
+  const handleSaveTask = async () => {
     setFormError(null);
     setFormMessage(null);
 
@@ -35,7 +109,7 @@ export function TaskForm({ accessToken, onTaskCreated }: TaskFormProps) {
       setFormError('Enter a task title.');
       return;
     }
-    if (!deadlineInput.trim() || Number.isNaN(Date.parse(deadlineInput))) {
+    if (!isCompleteDateTime(deadlineInput)) {
       setFormError('Enter a valid deadline, such as 2026-12-10T17:00.');
       return;
     }
@@ -44,48 +118,68 @@ export function TaskForm({ accessToken, onTaskCreated }: TaskFormProps) {
       return;
     }
 
-    setIsCreating(true);
+    setIsSaving(true);
     try {
-      const task = await createTask(accessToken, {
+      const taskInput = {
         title: titleInput.trim(),
         description: descriptionInput.trim() || null,
+        category: categoryInput,
         priority: priorityInput,
         deadline: deadlineInput.trim(),
         estimated_duration_minutes: duration,
-        status: 'todo',
-      });
-      onTaskCreated(task);
-      setTitleInput('');
-      setDescriptionInput('');
-      setDeadlineInput('');
-      setDurationInput('');
-      setFormMessage('Task added to your list.');
-    } catch (createError) {
+      };
+
+      if (props.mode === 'edit') {
+        const updatedTask = await updateTask(
+          props.task.task_id,
+          props.accessToken,
+          taskInput,
+        );
+        props.onTaskUpdated(updatedTask);
+      } else {
+        const createdTask = await createTask(props.accessToken, {
+          ...taskInput,
+          status: 'todo',
+        });
+        props.onTaskCreated(createdTask);
+        setTitleInput('');
+        setDescriptionInput('');
+        setCategoryInput('Other');
+        setDeadlineInput('');
+        setDurationInput('');
+        setFormMessage('Task added to your list.');
+      }
+    } catch (saveError) {
       setFormError(
-        createError instanceof Error
-          ? createError.message
-          : 'Something went wrong while creating the task.',
+        saveError instanceof Error
+          ? saveError.message
+          : `Something went wrong while ${props.mode === 'edit' ? 'updating' : 'creating'} the task.`,
       );
     } finally {
-      setIsCreating(false);
+      setIsSaving(false);
     }
   };
 
   return (
-    <View style={styles.card}>
-      <Text style={styles.title}>Add a task</Text>
-      <View>
-        <Text style={styles.fieldLabel}>Estimated minutes</Text>
-        <TextInput
-          accessibilityLabel="Estimated duration in minutes"
-          keyboardType="number-pad"
-          onChangeText={setDurationInput}
-          placeholder="e.g. 45"
-          placeholderTextColor={taskColors.placeholder}
-          style={styles.input}
-          value={durationInput}
-        />
-      </View>
+    <View style={isEmbedded ? styles.embeddedForm : styles.card}>
+      {!isEmbedded ? (
+        <>
+          <Text style={styles.title}>
+            {props.mode === 'edit'
+              ? 'Edit task'
+              : taskSuggestion
+                ? 'Review suggested task'
+                : 'Add a task'}
+          </Text>
+          <Text style={styles.description}>
+            {props.mode === 'edit'
+              ? 'Update the details and save your changes.'
+              : taskSuggestion
+                ? 'Review this AI draft. It will only be saved when you add it.'
+                : 'Add a task manually, or choose an AI idea above to review.'}
+          </Text>
+        </>
+      ) : null}
 
       <View>
         <Text style={styles.fieldLabel}>Task title</Text>
@@ -115,6 +209,114 @@ export function TaskForm({ accessToken, onTaskCreated }: TaskFormProps) {
       </View>
 
       <View>
+        <Text style={styles.fieldLabel}>Category</Text>
+        <View
+          style={[
+            styles.categoryDropdown,
+            isCategoryMenuOpen && styles.categoryDropdownOpen,
+          ]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Category: ${categoryInput}`}
+            accessibilityState={{ expanded: isCategoryMenuOpen }}
+            onPress={() => setIsCategoryMenuOpen((isOpen) => !isOpen)}
+            style={[
+              styles.categoryTrigger,
+              {
+                backgroundColor: taskCategoryColors[categoryInput].background,
+                borderColor: taskCategoryColors[categoryInput].text,
+              },
+            ]}>
+            <View style={styles.categorySelection}>
+              <View
+                style={[
+                  styles.categoryDot,
+                  { backgroundColor: taskCategoryColors[categoryInput].text },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.categoryOptionText,
+                  { color: taskCategoryColors[categoryInput].text },
+                ]}>
+                {categoryInput}
+              </Text>
+            </View>
+            <Text
+              style={[
+                styles.categoryChevron,
+                { color: taskCategoryColors[categoryInput].text },
+              ]}>
+              {isCategoryMenuOpen ? '⌃' : '⌄'}
+            </Text>
+          </Pressable>
+          {isCategoryMenuOpen ? (
+            <View style={styles.categoryMenu}>
+              {taskCategories.map((category) => {
+                const selected = categoryInput === category;
+                const categoryColor = taskCategoryColors[category];
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Select ${category} category`}
+                    accessibilityState={{ selected }}
+                    key={category}
+                    onPress={() => {
+                      setCategoryInput(category);
+                      setIsCategoryMenuOpen(false);
+                    }}
+                    style={[
+                      styles.categoryMenuOption,
+                      selected && {
+                        backgroundColor: categoryColor.background,
+                      },
+                    ]}>
+                    <View
+                      style={[
+                        styles.categoryDot,
+                        { backgroundColor: categoryColor.text },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.categoryOptionText,
+                        { color: categoryColor.text },
+                      ]}>
+                      {category}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+        </View>
+      </View>
+
+      <View>
+        <Text style={styles.fieldLabel}>Deadline</Text>
+        <DateTimeInput
+          accessibilityLabel="Deadline"
+          onChangeText={setDeadlineInput}
+          placeholder="2026-12-10T17:00"
+          value={deadlineInput}
+        />
+        <Text style={styles.inputHint}>{dateTimeInputHint}</Text>
+      </View>
+
+      <View>
+        <Text style={styles.fieldLabel}>Estimated minutes</Text>
+        <TextInput
+          accessibilityLabel="Estimated duration in minutes"
+          keyboardType="number-pad"
+          onChangeText={setDurationInput}
+          placeholder="e.g. 45"
+          placeholderTextColor={taskColors.placeholder}
+          style={styles.input}
+          value={durationInput}
+        />
+      </View>
+
+      <View>
         <Text style={styles.fieldLabel}>Priority</Text>
         <View style={styles.priorityOptions}>
           {([1, 2, 3] as const).map((priority) => (
@@ -139,29 +341,37 @@ export function TaskForm({ accessToken, onTaskCreated }: TaskFormProps) {
         </View>
       </View>
 
-      <View>
-        <Text style={styles.fieldLabel}>Deadline</Text>
-        <TextInput
-          accessibilityLabel="Deadline"
-          onChangeText={setDeadlineInput}
-          placeholder="2026-12-10T17:00"
-          placeholderTextColor={taskColors.placeholder}
-          style={styles.input}
-          value={deadlineInput}
-        />
-        <Text style={styles.inputHint}>Format: YYYY-MM-DDTHH:MM</Text>
-      </View>
-
       {formError ? <Text style={styles.error}>{formError}</Text> : null}
       {formMessage ? <Text style={styles.success}>{formMessage}</Text> : null}
 
       <Pressable
         accessibilityRole="button"
-        disabled={isCreating}
-        onPress={() => void handleCreateTask()}
-        style={({ pressed }) => [styles.button, (pressed || isCreating) && styles.pressed]}>
-        <Text style={styles.buttonText}>{isCreating ? 'Adding task…' : 'Add task'}</Text>
+        disabled={isSaving}
+        onPress={() => void handleSaveTask()}
+        style={({ pressed }) => [
+          styles.button,
+          (pressed || isSaving) && styles.pressed,
+        ]}>
+        <Text style={styles.buttonText}>
+          {isSaving
+            ? 'Saving…'
+            : props.mode === 'edit'
+              ? 'Save changes'
+              : 'Add task'}
+        </Text>
       </Pressable>
+      {props.mode === 'edit' ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={isSaving}
+          onPress={props.onCancel}
+          style={({ pressed }) => [
+            styles.cancelButton,
+            (pressed || isSaving) && styles.pressed,
+          ]}>
+          <Text style={styles.cancelButtonText}>Cancel</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }

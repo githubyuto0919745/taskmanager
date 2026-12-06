@@ -9,10 +9,12 @@ from auth import CurrentUser, get_current_user
 from database import engine
 
 router = APIRouter(tags=["tasks"])
+TaskCategory = Literal["School", "Work", "Personal", "Health", "Other"]
 
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str | None = None
+    category: TaskCategory = "Other"
     priority: int = Field(ge=1, le=3)
     deadline: datetime
     estimated_duration_minutes: int = Field(gt=0)
@@ -21,6 +23,7 @@ class TaskCreate(BaseModel):
 class TaskUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
+    category: TaskCategory | None = None
     priority: int | None = Field(default=None, ge=1, le=3)
     deadline: datetime | None = None
     estimated_duration_minutes: int | None = Field(default=None, gt=0)
@@ -31,7 +34,7 @@ def get_tasks(current_user: CurrentUser = Depends(get_current_user)):
     with engine.connect() as connection:
         rows = connection.execute(
             text("""
-                SELECT task_id, user_id, title, description, priority, deadline,
+                SELECT task_id, user_id, title, description, category, priority, deadline,
                        estimated_duration_minutes, status
                 FROM tasks
                 WHERE user_id = :user_id
@@ -47,7 +50,7 @@ def get_task(task_id: int, current_user: CurrentUser = Depends(get_current_user)
     with engine.connect() as connection:
         row = connection.execute(
             text("""
-                SELECT task_id, user_id, title, description, priority, deadline,
+                SELECT task_id, user_id, title, description, category, priority, deadline,
                        estimated_duration_minutes, status
                 FROM tasks
                 WHERE task_id = :task_id AND user_id = :user_id
@@ -69,15 +72,15 @@ def create_task(
         row = connection.execute(
             text("""
                 INSERT INTO tasks (
-                    user_id, title, description, priority, deadline,
+                    user_id, title, description, category, priority, deadline,
                     estimated_duration_minutes, status
                 )
                 VALUES (
-                    :user_id, :title, :description, :priority, :deadline,
+                    :user_id, :title, :description, :category, :priority, :deadline,
                     :estimated_duration_minutes, :status
                 )
                 RETURNING task_id, user_id, title, description, priority,
-                          deadline, estimated_duration_minutes, status
+                          category, deadline, estimated_duration_minutes, status
             """),
             {**task.model_dump(), "user_id": current_user.user_id},
         ).mappings().one()
@@ -116,7 +119,7 @@ def update_task(
                 UPDATE tasks
                 SET {assignments}
                 WHERE task_id = :task_id AND user_id = :user_id
-                RETURNING task_id, user_id, title, description, priority,
+                RETURNING task_id, user_id, title, description, category, priority,
                           deadline, estimated_duration_minutes, status
             """),
             parameters,
