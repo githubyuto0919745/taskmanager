@@ -11,33 +11,11 @@ export type Task = {
   status: TaskStatus;
 };
 
-export type CreateTaskInput = Omit<Task, 'task_id'>;
+export type CreateTaskInput = Omit<Task, 'task_id' | 'user_id'>;
 
 const apiBaseUrl = process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000';
 
-export async function getTasks(): Promise<Task[]> {
-  const response = await fetch(`${apiBaseUrl}/tasks`);
-  if (!response.ok) {
-    throw new Error(`The server returned an error (${response.status}).`);
-  }
-
-  const data: unknown = await response.json();
-  if (!Array.isArray(data)) {
-    throw new Error('The server returned an unexpected task list.');
-  }
-
-  return data as Task[];
-}
-
-export async function createTask(task: CreateTaskInput): Promise<Task> {
-  const response = await fetch(`${apiBaseUrl}/tasks`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(task),
-  });
-
+async function readTaskResponse(response: Response): Promise<Task> {
   const data: unknown = await response.json();
   if (!response.ok) {
     const detail =
@@ -52,4 +30,52 @@ export async function createTask(task: CreateTaskInput): Promise<Task> {
   }
 
   return data as Task;
+}
+
+export async function getTasks(accessToken: string): Promise<Task[]> {
+  const response = await fetch(`${apiBaseUrl}/tasks`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) {
+    throw new Error(`The server returned an error (${response.status}).`);
+  }
+
+  const data: unknown = await response.json();
+  if (!Array.isArray(data)) {
+    throw new Error('The server returned an unexpected task list.');
+  }
+
+  return data as Task[];
+}
+
+export async function createTask(
+  accessToken: string,
+  task: CreateTaskInput,
+): Promise<Task> {
+  const response = await fetch(`${apiBaseUrl}/tasks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(task),
+  });
+
+  return readTaskResponse(response);
+}
+
+export async function markTaskCompleted(
+  taskId: number,
+  accessToken: string,
+): Promise<Task> {
+  const response = await fetch(`${apiBaseUrl}/tasks/${taskId}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ status: 'completed' }),
+  });
+
+  return readTaskResponse(response);
 }

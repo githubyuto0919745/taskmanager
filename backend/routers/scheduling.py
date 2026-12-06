@@ -1,17 +1,17 @@
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 
+from auth import CurrentUser, get_current_user
 from database import engine
 
 router = APIRouter(tags=["scheduling"])
 
 
 class ScheduleRequest(BaseModel):
-    user_id: int = Field(gt=0)
     start_datetime: datetime
     end_datetime: datetime
 
@@ -23,7 +23,6 @@ class ScheduleRequest(BaseModel):
 
 
 class ScheduleAcceptRequest(BaseModel):
-    user_id: int = Field(gt=0)
     task_id: int = Field(gt=0)
     start_datetime: datetime
     end_datetime: datetime
@@ -33,6 +32,29 @@ class ScheduleAcceptRequest(BaseModel):
         if self.end_datetime <= self.start_datetime:
             raise ValueError("end_datetime must be after start_datetime")
         return self
+
+
+@router.get("/schedule/planned")
+def get_planned_schedule(current_user: CurrentUser = Depends(get_current_user)):
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text("""
+                SELECT planned_blocks.planned_block_id,
+                       planned_blocks.task_id,
+                       tasks.title,
+                       planned_blocks.start_datetime,
+                       planned_blocks.end_datetime,
+                       planned_blocks.status
+                FROM planned_blocks
+                JOIN tasks ON tasks.task_id = planned_blocks.task_id
+                WHERE tasks.user_id = :user_id
+                  AND planned_blocks.status = 'accepted'
+                ORDER BY planned_blocks.start_datetime
+            """),
+            {"user_id": current_user.user_id},
+        ).mappings().all()
+
+    return [dict(row) for row in rows]
 
 
 def _find_gaps(
@@ -103,16 +125,11 @@ def _generate_suggestions(
 
 
 @router.post("/schedule/generate")
-def generate_schedule(request: ScheduleRequest):
+def generate_schedule(
+    request: ScheduleRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with engine.connect() as connection:
-        user_id = connection.execute(
-            text("SELECT user_id FROM users WHERE user_id = :user_id"),
-            {"user_id": request.user_id},
-        ).scalar_one_or_none()
-
-        if user_id is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
         task_rows = connection.execute(
             text("""
                 SELECT task_id, title, priority, deadline,
@@ -121,7 +138,7 @@ def generate_schedule(request: ScheduleRequest):
                 WHERE user_id = :user_id AND status != 'completed'
                 ORDER BY deadline ASC, priority ASC, task_id ASC
             """),
-            {"user_id": request.user_id},
+            {"user_id": current_user.user_id},
         ).mappings().all()
 
         fixed_block_rows = connection.execute(
@@ -133,7 +150,7 @@ def generate_schedule(request: ScheduleRequest):
                   AND end_datetime > :start_datetime
             """),
             {
-                "user_id": request.user_id,
+                "user_id": current_user.user_id,
                 "start_datetime": request.start_datetime,
                 "end_datetime": request.end_datetime,
             },
@@ -149,7 +166,7 @@ def generate_schedule(request: ScheduleRequest):
                 WHERE tasks.user_id = :user_id
                   AND planned_blocks.status = 'accepted'
             """),
-            {"user_id": request.user_id},
+            {"user_id": current_user.user_id},
         ).mappings().all()
 
     accepted_task_ids = {row["task_id"] for row in planned_block_rows}
@@ -181,16 +198,11 @@ def generate_schedule(request: ScheduleRequest):
 
 
 @router.post("/schedule/accept", status_code=201)
-def accept_schedule(request: ScheduleAcceptRequest):
+def accept_schedule(
+    request: ScheduleAcceptRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with engine.begin() as connection:
-        user_id = connection.execute(
-            text("SELECT user_id FROM users WHERE user_id = :user_id FOR UPDATE"),
-            {"user_id": request.user_id},
-        ).scalar_one_or_none()
-
-        if user_id is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
         task = connection.execute(
             text("""
                 SELECT deadline, estimated_duration_minutes, status
@@ -198,7 +210,7 @@ def accept_schedule(request: ScheduleAcceptRequest):
                 WHERE task_id = :task_id AND user_id = :user_id
                 FOR UPDATE
             """),
-            {"task_id": request.task_id, "user_id": request.user_id},
+            {"task_id": request.task_id, "user_id": current_user.user_id},
         ).mappings().one_or_none()
 
         if task is None:
@@ -248,7 +260,7 @@ def accept_schedule(request: ScheduleAcceptRequest):
                 LIMIT 1
             """),
             {
-                "user_id": request.user_id,
+                "user_id": current_user.user_id,
                 "start_datetime": request.start_datetime,
                 "end_datetime": request.end_datetime,
             },
@@ -271,7 +283,7 @@ def accept_schedule(request: ScheduleAcceptRequest):
                 LIMIT 1
             """),
             {
-                "user_id": request.user_id,
+                "user_id": current_user.user_id,
                 "start_datetime": request.start_datetime,
                 "end_datetime": request.end_datetime,
             },

@@ -1,16 +1,16 @@
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from auth import CurrentUser, get_current_user
 from database import engine
 
 router = APIRouter(tags=["tasks"])
 
 class TaskCreate(BaseModel):
-    user_id: int
     title: str = Field(min_length=1, max_length=200)
     description: str | None = None
     priority: int = Field(ge=1, le=3)
@@ -27,30 +27,32 @@ class TaskUpdate(BaseModel):
     status: Literal["todo", "in_progress", "completed"] | None = None
 
 @router.get("/tasks")
-def get_tasks():
+def get_tasks(current_user: CurrentUser = Depends(get_current_user)):
     with engine.connect() as connection:
         rows = connection.execute(
             text("""
                 SELECT task_id, user_id, title, description, priority, deadline,
                        estimated_duration_minutes, status
                 FROM tasks
+                WHERE user_id = :user_id
                 ORDER BY deadline
-            """)
+            """),
+            {"user_id": current_user.user_id},
         ).mappings().all()
 
     return [dict(row) for row in rows]
 
 @router.get("/tasks/{task_id}")
-def get_task(task_id: int):
+def get_task(task_id: int, current_user: CurrentUser = Depends(get_current_user)):
     with engine.connect() as connection:
         row = connection.execute(
             text("""
                 SELECT task_id, user_id, title, description, priority, deadline,
                        estimated_duration_minutes, status
                 FROM tasks
-                WHERE task_id = :task_id
+                WHERE task_id = :task_id AND user_id = :user_id
             """),
-            {"task_id": task_id},
+            {"task_id": task_id, "user_id": current_user.user_id},
         ).mappings().one_or_none()
 
     if row is None:
@@ -59,7 +61,10 @@ def get_task(task_id: int):
     return dict(row)
 
 @router.post("/tasks", status_code=201)
-def create_task(task: TaskCreate):
+def create_task(
+    task: TaskCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with engine.begin() as connection:
         row = connection.execute(
             text("""
@@ -74,13 +79,17 @@ def create_task(task: TaskCreate):
                 RETURNING task_id, user_id, title, description, priority,
                           deadline, estimated_duration_minutes, status
             """),
-            task.model_dump(),
+            {**task.model_dump(), "user_id": current_user.user_id},
         ).mappings().one()
 
     return dict(row)
 
 @router.patch("/tasks/{task_id}")
-def update_task(task_id: int, task: TaskUpdate):
+def update_task(
+    task_id: int,
+    task: TaskUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     updates = task.model_dump(exclude_unset=True)
     if not updates:
         raise HTTPException(
@@ -99,14 +108,14 @@ def update_task(task_id: int, task: TaskUpdate):
         )
 
     assignments = ", ".join(f"{field} = :{field}" for field in updates)
-    parameters = {**updates, "task_id": task_id}
+    parameters = {**updates, "task_id": task_id, "user_id": current_user.user_id}
 
     with engine.begin() as connection:
         row = connection.execute(
             text(f"""
                 UPDATE tasks
                 SET {assignments}
-                WHERE task_id = :task_id
+                WHERE task_id = :task_id AND user_id = :user_id
                 RETURNING task_id, user_id, title, description, priority,
                           deadline, estimated_duration_minutes, status
             """),
@@ -119,11 +128,18 @@ def update_task(task_id: int, task: TaskUpdate):
     return dict(row)
 
 @router.delete("/tasks/{task_id}", status_code=204)
-def delete_task(task_id: int) -> Response:
+def delete_task(
+    task_id: int,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> Response:
     with engine.begin() as connection:
         deleted_task_id = connection.execute(
-            text("DELETE FROM tasks WHERE task_id = :task_id RETURNING task_id"),
-            {"task_id": task_id},
+            text("""
+                DELETE FROM tasks
+                WHERE task_id = :task_id AND user_id = :user_id
+                RETURNING task_id
+            """),
+            {"task_id": task_id, "user_id": current_user.user_id},
         ).scalar_one_or_none()
 
     if deleted_task_id is None:

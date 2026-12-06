@@ -1,15 +1,15 @@
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 
+from auth import CurrentUser, get_current_user
 from database import engine
 
 router = APIRouter(tags=["fixed blocks"])
 
 class FixedBlockCreate(BaseModel):
-    user_id: int = Field(gt=0)
     title: str = Field(min_length=1, max_length=200)
     start_datetime: datetime
     end_datetime: datetime
@@ -21,7 +21,7 @@ class FixedBlockCreate(BaseModel):
         return self
 
 @router.get("/fixed-blocks")
-def get_fixed_blocks(user_id: int = Query(gt=0)):
+def get_fixed_blocks(current_user: CurrentUser = Depends(get_current_user)):
     with engine.connect() as connection:
         rows = connection.execute(
             text("""
@@ -30,22 +30,17 @@ def get_fixed_blocks(user_id: int = Query(gt=0)):
                 WHERE user_id = :user_id
                 ORDER BY start_datetime
             """),
-            {"user_id": user_id},
+            {"user_id": current_user.user_id},
         ).mappings().all()
 
     return [dict(row) for row in rows]
 
 @router.post("/fixed-blocks", status_code=201)
-def create_fixed_block(block: FixedBlockCreate):
+def create_fixed_block(
+    block: FixedBlockCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with engine.begin() as connection:
-        user_id = connection.execute(
-            text("SELECT user_id FROM users WHERE user_id = :user_id"),
-            {"user_id": block.user_id},
-        ).scalar_one_or_none()
-
-        if user_id is None:
-            raise HTTPException(status_code=404, detail="User not found")
-
         row = connection.execute(
             text("""
                 INSERT INTO fixed_blocks (
@@ -57,7 +52,7 @@ def create_fixed_block(block: FixedBlockCreate):
                 RETURNING fixed_block_id, user_id, title,
                           start_datetime, end_datetime
             """),
-            block.model_dump(),
+            {**block.model_dump(), "user_id": current_user.user_id},
         ).mappings().one()
 
     return dict(row)

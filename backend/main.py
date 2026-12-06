@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from database import engine
-from routers import fixed_blocks, scheduling, tasks
+from routers import auth, fixed_blocks, scheduling, tasks
 
 app = FastAPI(title="Task Automation Manager")
 
@@ -30,3 +30,4 @@ def check_database():
 app.include_router(tasks.router)
 app.include_router(fixed_blocks.router)
 app.include_router(scheduling.router)
+app.include_router(auth.router)
