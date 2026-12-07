@@ -123,6 +123,10 @@ export default function HomeScreen() {
   const [updatingTaskId, setUpdatingTaskId] = useState<number | null>(null);
   const [deletingTaskId, setDeletingTaskId] = useState<number | null>(null);
   const [stoppingSeriesId, setStoppingSeriesId] = useState<number | null>(null);
+  const [isTaskSelectionMode, setIsTaskSelectionMode] = useState(false);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<number[]>([]);
+  const [isConfirmingBulkDelete, setIsConfirmingBulkDelete] = useState(false);
+  const [isDeletingSelectedTasks, setIsDeletingSelectedTasks] = useState(false);
   const [activePage, setActivePage] = useState<AppPage>('tasks');
   const [taskCategoryFilter, setTaskCategoryFilter] = useState<
     TaskCategory | 'all'
@@ -410,6 +414,9 @@ export default function HomeScreen() {
       setAuthSession(null);
       setTasks([]);
       setTaskActionError(null);
+      setIsTaskSelectionMode(false);
+      setSelectedTaskIds([]);
+      setIsConfirmingBulkDelete(false);
     } catch (signOutError) {
       setTaskActionError(
         signOutError instanceof Error
@@ -442,6 +449,72 @@ export default function HomeScreen() {
   );
   const isTaskFilterActive =
     taskCategoryFilter !== 'all' || taskStatusFilter !== 'all';
+  const visibleTaskIds = filteredTasks.map((task) => task.task_id);
+  const allVisibleTasksSelected =
+    visibleTaskIds.length > 0 &&
+    visibleTaskIds.every((taskId) => selectedTaskIds.includes(taskId));
+
+  const clearTaskSelection = () => {
+    setSelectedTaskIds([]);
+    setIsConfirmingBulkDelete(false);
+  };
+
+  const toggleVisibleTaskSelection = () => {
+    setSelectedTaskIds((current) => {
+      if (allVisibleTasksSelected) {
+        return current.filter((taskId) => !visibleTaskIds.includes(taskId));
+      }
+
+      return [...new Set([...current, ...visibleTaskIds])];
+    });
+    setIsConfirmingBulkDelete(false);
+  };
+
+  const handleBulkDeleteSelectedTasks = async () => {
+    if (!authSession || selectedTaskIds.length === 0) {
+      return;
+    }
+
+    setIsDeletingSelectedTasks(true);
+    setTaskActionError(null);
+    const deletedTaskIds: number[] = [];
+    const deleteErrors: string[] = [];
+
+    try {
+      for (const taskId of selectedTaskIds) {
+        try {
+          await deleteTask(taskId, authSession.access_token);
+          deletedTaskIds.push(taskId);
+        } catch (deleteError) {
+          deleteErrors.push(
+            deleteError instanceof Error
+              ? deleteError.message
+              : 'Something went wrong while deleting a selected task.',
+          );
+        }
+      }
+
+      const deletedTaskIdSet = new Set(deletedTaskIds);
+      setTasks((currentTasks) =>
+        currentTasks.filter((task) => !deletedTaskIdSet.has(task.task_id)),
+      );
+      setSelectedTaskIds((current) =>
+        current.filter((taskId) => !deletedTaskIdSet.has(taskId)),
+      );
+
+      if (deleteErrors.length > 0) {
+        setTaskActionError(
+          `Deleted ${deletedTaskIds.length} selected task${deletedTaskIds.length === 1 ? '' : 's'}, but ${deleteErrors.length} could not be deleted: ${deleteErrors[0]}`,
+        );
+      } else {
+        setIsTaskSelectionMode(false);
+        clearTaskSelection();
+      }
+    } finally {
+      setIsDeletingSelectedTasks(false);
+    }
+  };
+
   const pageTitle =
     activePage === 'tasks'
       ? 'My tasks'
@@ -542,15 +615,80 @@ export default function HomeScreen() {
                     : `${tasks.length} tasks`}
                 </Text>
               </View>
-              <TaskCreationPanel
-                accessToken={authSession.access_token}
-                onTaskCreated={handleTaskCreated}
-              />
+              <View style={styles.taskListActions}>
+                {isTaskSelectionMode ? (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={toggleVisibleTaskSelection}
+                      style={({ pressed }) => [
+                        styles.selectionModeButton,
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text style={styles.selectionModeButtonText}>
+                        {allVisibleTasksSelected
+                          ? 'Clear visible'
+                          : 'Select visible'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={
+                        selectedTaskIds.length === 0 || isDeletingSelectedTasks
+                      }
+                      onPress={() => setIsConfirmingBulkDelete(true)}
+                      style={({ pressed }) => [
+                        styles.bulkDeleteButton,
+                        (pressed ||
+                          selectedTaskIds.length === 0 ||
+                          isDeletingSelectedTasks) &&
+                          styles.pressed,
+                      ]}>
+                      <Text style={styles.bulkDeleteButtonText}>
+                        Delete selected ({selectedTaskIds.length})
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={isDeletingSelectedTasks}
+                      onPress={() => {
+                        setIsTaskSelectionMode(false);
+                        clearTaskSelection();
+                      }}
+                      style={({ pressed }) => [
+                        styles.selectionModeButton,
+                        (pressed || isDeletingSelectedTasks) && styles.pressed,
+                      ]}>
+                      <Text style={styles.selectionModeButtonText}>Cancel</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={tasks.length === 0}
+                      onPress={() => setIsTaskSelectionMode(true)}
+                      style={({ pressed }) => [
+                        styles.selectionModeButton,
+                        (pressed || tasks.length === 0) && styles.pressed,
+                      ]}>
+                      <Text style={styles.selectionModeButtonText}>Select</Text>
+                    </Pressable>
+                    <TaskCreationPanel
+                      accessToken={authSession.access_token}
+                      onTaskCreated={handleTaskCreated}
+                    />
+                  </>
+                )}
+              </View>
             </View>
 
             <CategoryFilters
               selected={taskCategoryFilter}
-              onSelect={setTaskCategoryFilter}
+              onSelect={(category) => {
+                setTaskCategoryFilter(category);
+                clearTaskSelection();
+              }}
             />
             <View style={styles.categoryFilters}>
               {taskStatusOptions.map((option) => {
@@ -560,7 +698,10 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
                     key={option.value}
-                    onPress={() => setTaskStatusFilter(option.value)}
+                    onPress={() => {
+                      setTaskStatusFilter(option.value);
+                      clearTaskSelection();
+                    }}
                     style={[
                       styles.categoryFilter,
                       selected && styles.statusFilterSelected,
@@ -576,6 +717,43 @@ export default function HomeScreen() {
                 );
               })}
             </View>
+
+            {isConfirmingBulkDelete ? (
+              <View style={styles.bulkDeleteConfirmation}>
+                <Text style={styles.bulkDeleteTitle}>
+                  Delete {selectedTaskIds.length} selected task
+                  {selectedTaskIds.length === 1 ? '' : 's'}?
+                </Text>
+                <Text style={styles.bulkDeleteDescription}>
+                  This cannot be undone. Selected repeating occurrences will be
+                  skipped, but future repeats will continue.
+                </Text>
+                <View style={styles.bulkDeleteActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isDeletingSelectedTasks}
+                    onPress={() => setIsConfirmingBulkDelete(false)}
+                    style={({ pressed }) => [
+                      styles.selectionModeButton,
+                      (pressed || isDeletingSelectedTasks) && styles.pressed,
+                    ]}>
+                    <Text style={styles.selectionModeButtonText}>Cancel</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isDeletingSelectedTasks}
+                    onPress={() => void handleBulkDeleteSelectedTasks()}
+                    style={({ pressed }) => [
+                      styles.bulkDeleteButton,
+                      (pressed || isDeletingSelectedTasks) && styles.pressed,
+                    ]}>
+                    <Text style={styles.bulkDeleteButtonText}>
+                      {isDeletingSelectedTasks ? 'Deleting…' : 'Delete selected'}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
 
             {isLoading ? (
               <View style={styles.messageCard}>
@@ -625,9 +803,20 @@ export default function HomeScreen() {
                     isActionPending={
                       updatingTaskId !== null ||
                       deletingTaskId !== null ||
-                      stoppingSeriesId !== null
+                      stoppingSeriesId !== null ||
+                      isDeletingSelectedTasks
                     }
                     isUpdating={updatingTaskId === task.task_id}
+                    isSelectionMode={isTaskSelectionMode}
+                    isSelected={selectedTaskIds.includes(task.task_id)}
+                    onToggleSelection={(taskId) => {
+                      setSelectedTaskIds((current) =>
+                        current.includes(taskId)
+                          ? current.filter((selectedId) => selectedId !== taskId)
+                          : [...current, taskId],
+                      );
+                      setIsConfirmingBulkDelete(false);
+                    }}
                     onStatusChange={handleTaskStatusChange}
                     onTaskUpdated={handleTaskUpdated}
                     onDelete={(taskId) => void handleDeleteTask(taskId)}
@@ -794,9 +983,70 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: -8,
     gap: 12,
+    flexWrap: 'wrap',
   },
   taskSectionHeading: {
     gap: 2,
+  },
+  taskListActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  selectionModeButton: {
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 10,
+  },
+  selectionModeButtonText: {
+    color: colors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bulkDeleteButton: {
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: '#FEF3F2',
+    paddingHorizontal: 10,
+  },
+  bulkDeleteButtonText: {
+    color: '#B42318',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bulkDeleteConfirmation: {
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FECDCA',
+    backgroundColor: '#FEF3F2',
+    padding: 12,
+  },
+  bulkDeleteTitle: {
+    color: '#B42318',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  bulkDeleteDescription: {
+    color: colors.text,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  bulkDeleteActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 2,
   },
   sectionTitle: {
     color: colors.text,

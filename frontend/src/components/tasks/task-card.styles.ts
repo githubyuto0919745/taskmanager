@@ -23,6 +23,25 @@ export const taskCardStyles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
+  selectionCheckbox: {
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  selectionCheckboxSelected: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accent,
+  },
+  selectionCheckmark: {
+    color: colors.surface,
+    fontSize: 13,
+    fontWeight: '800',
+    lineHeight: 16,
+  },
   statusBadge: {
     backgroundColor: colors.accentLight,
     borderRadius: 20,
@@ -98,6 +117,9 @@ export const taskCardStyles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 5,
+  },
+  hidden: {
+    display: 'none',
   },
   completeButton: {
     borderRadius: 8,

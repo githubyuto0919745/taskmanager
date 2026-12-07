@@ -19,6 +19,9 @@ type TaskCardProps = {
   task: Task;
   isActionPending: boolean;
   isUpdating: boolean;
+  isSelectionMode: boolean;
+  isSelected: boolean;
+  onToggleSelection: (taskId: number) => void;
   onStatusChange: (taskId: number, status: TaskStatus) => Promise<void>;
   onTaskUpdated: (task: Task) => void;
   onDelete: (taskId: number) => void;
@@ -45,6 +48,9 @@ export function TaskCard({
   task,
   isActionPending,
   isUpdating,
+  isSelectionMode,
+  isSelected,
+  onToggleSelection,
   onStatusChange,
   onTaskUpdated,
   onDelete,
@@ -83,6 +89,23 @@ export function TaskCard({
       ) : (
         <>
           <View style={styles.topRow}>
+            {isSelectionMode ? (
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityLabel={`${isSelected ? 'Deselect' : 'Select'} ${task.title}`}
+                accessibilityState={{ checked: isSelected }}
+                disabled={isActionPending}
+                onPress={() => onToggleSelection(task.task_id)}
+                style={({ pressed }) => [
+                  styles.selectionCheckbox,
+                  isSelected && styles.selectionCheckboxSelected,
+                  (pressed || isActionPending) && styles.pressed,
+                ]}>
+                {isSelected ? (
+                  <Text style={styles.selectionCheckmark}>✓</Text>
+                ) : null}
+              </Pressable>
+            ) : null}
             <Text style={styles.title}>{task.title}</Text>
             <View style={[styles.statusBadge, isCompleted && styles.completedBadge]}>
               <Text style={[styles.statusText, isCompleted && styles.completedStatusText]}>
@@ -129,7 +152,7 @@ export function TaskCard({
 
           <View style={styles.footer}>
             <Text style={styles.priorityText}>{priorityLabels[task.priority]}</Text>
-            <View style={styles.actions}>
+            <View style={[styles.actions, isSelectionMode && styles.hidden]}>
               <Pressable
                 accessibilityRole="button"
                 disabled={isActionPending}
@@ -220,7 +243,7 @@ export function TaskCard({
             </View>
           </View>
 
-          {isConfirmingDelete ? (
+          {isConfirmingDelete && !isSelectionMode ? (
             <View style={styles.deleteConfirmation}>
               <Text style={styles.deleteConfirmationText}>
                 {task.task_series_id !== null
@@ -249,7 +272,8 @@ export function TaskCard({
               </Pressable>
             </View>
           ) : null}
-          {isConfirmingStopRepeating &&
+          {!isSelectionMode &&
+          isConfirmingStopRepeating &&
           task.task_series_id !== null &&
           task.repeat_active ? (
             <View style={styles.repeatConfirmation}>
