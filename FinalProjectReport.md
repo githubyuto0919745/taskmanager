@@ -26,6 +26,8 @@ flowchart LR
 
 ## Demo video or GIF
 
+[Watch the project demo](GIF.mp4)
+
 
 ## What I learned
 
