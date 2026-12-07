@@ -6,6 +6,7 @@ import {
   ScrollView,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 
 import { FixedScheduleForm } from '@/components/tasks/fixed-schedule-form';
@@ -177,6 +178,11 @@ export function WeeklyCalendar({
   refreshKey,
   tasks,
 }: WeeklyCalendarProps) {
+  const { width: windowWidth } = useWindowDimensions();
+  const fitsWholeWeek = windowWidth >= 850;
+  const dayColumnWidth = fitsWholeWeek
+    ? (Math.min(windowWidth, 1100) - 44 - 42) / 7
+    : 104;
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
   const [plannedBlocks, setPlannedBlocks] = useState<PlannedBlock[]>([]);
   const [fixedBlocks, setFixedBlocks] = useState<FixedBlock[]>([]);
@@ -500,7 +506,9 @@ export function WeeklyCalendar({
             const dayEvents = eventsByDay.get(key) ?? [];
             const plannedMinutes = plannedMinutesByDay.get(key) ?? 0;
             return (
-              <View key={key} style={styles.dayColumn}>
+              <View
+                key={key}
+                style={[styles.dayColumn, { width: dayColumnWidth }]}>
                 <View style={styles.dayHeader}>
                   <Text style={styles.dayLabel}>
                     {day.toLocaleDateString(undefined, {
@@ -801,7 +809,7 @@ const styles = {
     gap: 7,
   },
   dayColumn: {
-    width: 104,
+    width: 150,
     minHeight: 170,
     borderRadius: 12,
     borderWidth: 1,

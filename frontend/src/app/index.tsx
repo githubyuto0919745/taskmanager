@@ -527,7 +527,10 @@ export default function HomeScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          activePage === 'calendar' && styles.calendarContent,
+        ]}
         refreshControl={
           <RefreshControl
             refreshing={isRefreshing}
@@ -891,6 +894,9 @@ const styles = StyleSheet.create({
     paddingTop: 24,
     paddingBottom: 40,
     gap: 22,
+  },
+  calendarContent: {
+    maxWidth: 1100,
   },
   header: {
     flexDirection: 'row',
