@@ -1,15 +1,15 @@
 # TaskAutomatedManager
 
 ## Purpose
-Managing tasks and schedules can take time, especially when users need to consider deadlines, priorities, estimated work time, and existing commitments. This project will help users organize tasks and automatically suggest when to work on them.
+Managing tasks and schedules can take time, especially when users need to consider deadlines, priorities, estimated work time, and existing commitments. This project helps users organize tasks and automatically schedules work into available calendar time.
 
 
 ## Goal
-Build a task management system that lets users create and manage tasks, record busy times, and generate an editable schedule. The system will use each task’s priority, deadline, and estimated duration to find suitable time slots.
+Build a task management system that lets users create and manage tasks, record busy times, and see work sessions on the calendar. The scheduler uses each task’s priority, deadline, and estimated duration to find available time, avoids fixed schedules, and splits longer work into sessions of up to 60 minutes.
 
-## Initial ERD
+## Current ERD
 
-![Initial ERD](TaskManager.png)
+![Entity relationship diagram for the current database schema](TaskManager.png)
 
 ## System Design
 
@@ -72,10 +72,23 @@ Communication: REST API
 
 - Fix bugs and prepare for deployment.
 
-### Future Improvements 
-
-- Add AI-assisted task suggestions using the OpenAI API.
+### Future Improvements
 
 - Support real-time collaboration.
 
 - Allow users to share schedules with others.
+
+## Database migrations
+
+For an existing database, apply `backend/migrations/002_task_categories.sql`,
+`backend/migrations/003_fixed_block_recurrence.sql`, and then
+`backend/migrations/004_fixed_block_categories.sql`, followed by
+`backend/migrations/005_multi_session_planning.sql` and
+`backend/migrations/006_recurring_tasks.sql`. New databases should use
+`schema.sql`. Fixed schedules and tasks can repeat daily or on selected
+weekdays. Repeating tasks create separate due-date occurrences; the app
+materializes them 60 days ahead when tasks load or planning runs, with
+generation capped at one year per request. AI task suggestions carry the goal
+deadline into the repeat end-date field as an editable default. Repeating fixed
+schedules use a start and end time on the same date; the optional last repeat
+date controls how long the series continues.
