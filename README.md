@@ -1,94 +1,57 @@
-# TaskAutomatedManager
+# Task Automation Manager
 
-## Purpose
-Managing tasks and schedules can take time, especially when users need to consider deadlines, priorities, estimated work time, and existing commitments. This project helps users organize tasks and automatically schedules work into available calendar time.
+A task manager that helps users plan work around deadlines and existing commitments. It combines task management, a weekly calendar, automatic scheduling, and AI-generated task ideas.
 
+## Features
 
-## Goal
-Build a task management system that lets users create and manage tasks, record busy times, and see work sessions on the calendar. The scheduler uses each task’s priority, deadline, and estimated duration to find available time, avoids fixed schedules, and splits longer work into sessions of up to 60 minutes.
+- Create, edit, complete, and delete tasks with categories, priorities, deadlines, and estimated durations.
+- Add fixed calendar events, including daily or weekly repeats.
+- Generate work sessions around fixed events and existing planned sessions.
+- View tasks, deadlines, and schedules in a weekly calendar; filter tasks by category and status.
+- Get up to two OpenAI task suggestions from a goal and target deadline. Suggestions are drafts until the user saves a task.
+- Register and sign in with credential-based authentication.
 
-## Current ERD
+## Database ERD
 
 ![Entity relationship diagram for the current database schema](TaskManager.png)
 
-## System Design
+## Technology
 
-The application will use React Native for the frontend, Python with FastAPI for the backend, and PostgreSQL for the database.
+- **Frontend:** React Native, Expo, Expo Router, TypeScript, and React Native Web
+- **Backend:** Python and FastAPI
+- **Database:** PostgreSQL
+- **AI:** OpenAI API, called from the backend
 
-Architecture: User → React Native → FastAPI → PostgreSQL
+```text
+Browser -> Expo frontend -> FastAPI -> PostgreSQL
+                             FastAPI -> OpenAI API for suggestions
+```
 
-The frontend will send requests to the FastAPI backend. The backend will manage tasks and fixed blocks, calculate available time gaps, generate planned blocks, and save the results in PostgreSQL.
+## Automatic scheduling
 
-### Technologies
+The scheduler uses deterministic backend logic, not AI. It finds gaps between fixed events and already accepted sessions during the daily **9 a.m. to 9 p.m.** work window. It orders tasks by deadline, then priority, and places up to **60 minutes** of work in each gap without scheduling past a task's deadline. Any work that cannot fit is reported as unscheduled.
 
-Frontend: React Native with JavaScript
+## AI suggestions
 
-Backend: Python with FastAPI
+The user submits a goal and target deadline. The backend asks OpenAI for up to two task ideas and validates the response. The user reviews a suggestion before it is saved. Suggestions do not check the user's existing tasks or calendar; the scheduler checks availability afterward.
 
-Database: PostgreSQL
+## Run locally
 
-Communication: REST API
+After installing the dependencies, with PostgreSQL running, the database initialized from `schema.sql`, and the root `.env` configured, start the backend and frontend in separate terminals. Activate the project's Python virtual environment before starting the backend.
 
+```powershell
+.\.venv\Scripts\Activate.ps1
+cd backend
+python -m uvicorn main:app --reload
+```
 
-## Initial Daily Goals
+```powershell
+cd frontend
+npm run web
+```
 
-### Day 1 — Setup and design (8 hours)
+Open the local URL printed by Expo. Keep both terminals open while using the app.
 
-- Set up the project environment.
+## Database and next steps
 
-- Finalize the ERD.
-
-- Configure PostgreSQL and FastAPI.
-
-### Day 2 — Database and task APIs (8 hours)
-
-- Create database tables.
-
-- Build task management APIs.
-
-- Implement task creation, editing, and deletion.
-
-### Day 3 — Frontend task management (8 hours)
-
-- Build the frontend.
-
-- Create the task list and task forms.
-
-- Connect the frontend to the backend.
-
-### Day 4 — Calendar and scheduling (8 hours)
-
-- Build the calendar view.
-
-- Add fixed calendar events.
-
-- Implement basic automatic scheduling.
-
-### Day 5 — Integration and presentation (8 hours)
-
-- Connect the task list and calendar.
-
-- Check task management and scheduling.
-
-- Fix bugs and prepare for deployment.
-
-### Future Improvements
-
-- Support real-time collaboration.
-
-- Allow users to share schedules with others.
-
-## Database migrations
-
-For an existing database, apply `backend/migrations/002_task_categories.sql`,
-`backend/migrations/003_fixed_block_recurrence.sql`, and then
-`backend/migrations/004_fixed_block_categories.sql`, followed by
-`backend/migrations/005_multi_session_planning.sql` and
-`backend/migrations/006_recurring_tasks.sql`. New databases should use
-`schema.sql`. Fixed schedules and tasks can repeat daily or on selected
-weekdays. Repeating tasks create separate due-date occurrences; the app
-materializes them 60 days ahead when tasks load or planning runs, with
-generation capped at one year per request. AI task suggestions carry the goal
-deadline into the repeat end-date field as an editable default. Repeating fixed
-schedules use a start and end time on the same date; the optional last repeat
-date controls how long the series continues.
+The complete schema for a new database is in `schema.sql`; incremental updates are in `backend/migrations/`. Possible future improvements include configurable work hours, calendar-aware AI suggestions, overnight recurring blocks, and external calendar synchronization.
