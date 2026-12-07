@@ -13,7 +13,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AuthForm } from '@/components/auth/auth-form';
 import { TaskCreationPanel } from '@/components/tasks/task-creation-panel';
 import { TaskCard } from '@/components/tasks/task-card';
-import { SchedulePlanner } from '@/components/tasks/schedule-planner';
 import { WeeklyCalendar } from '@/components/tasks/weekly-calendar';
 import {
   taskCategories,
@@ -22,13 +21,95 @@ import {
 import { taskColors as colors } from '@/constants/task-theme';
 import { signOut } from '@/lib/auth';
 import { useAuth } from '@/lib/auth-context';
+import { generateSchedule } from '@/lib/schedule';
 import {
   deleteTask,
   getTasks,
-  markTaskCompleted,
+  stopTaskSeries,
+  updateTask,
   type Task,
   type TaskCategory,
+  type TaskStatus,
 } from '@/lib/tasks';
+
+type AppPage = 'tasks' | 'calendar';
+type CalendarEventFilter = 'all' | 'tasks' | 'fixed';
+type TaskStatusFilter = 'all' | TaskStatus;
+
+const pageOptions: { value: AppPage; label: string }[] = [
+  { value: 'tasks', label: 'Tasks' },
+  { value: 'calendar', label: 'Calendar' },
+];
+
+const taskStatusOptions: { value: TaskStatusFilter; label: string }[] = [
+  { value: 'all', label: 'All status' },
+  { value: 'todo', label: 'To do' },
+  { value: 'in_progress', label: 'In progress' },
+  { value: 'completed', label: 'Completed' },
+];
+
+const calendarEventOptions: { value: CalendarEventFilter; label: string }[] = [
+  { value: 'all', label: 'Everything' },
+  { value: 'tasks', label: 'Tasks' },
+  { value: 'fixed', label: 'Fixed schedules' },
+];
+
+type CategoryFiltersProps = {
+  selected: TaskCategory | 'all';
+  onSelect: (category: TaskCategory | 'all') => void;
+};
+
+function CategoryFilters({ selected, onSelect }: CategoryFiltersProps) {
+  return (
+    <View style={styles.categoryFilters}>
+      {(['all', ...taskCategories] as const).map((category) => {
+        const isSelected = selected === category;
+        const label = category === 'all' ? 'All categories' : category;
+        const categoryColor =
+          category === 'all' ? null : taskCategoryColors[category];
+        return (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: isSelected }}
+            key={category}
+            onPress={() => onSelect(category)}
+            style={[
+              styles.categoryFilter,
+              {
+                borderColor: categoryColor
+                  ? categoryColor.text
+                  : isSelected
+                    ? colors.accent
+                    : colors.border,
+                backgroundColor: isSelected
+                  ? categoryColor?.background ?? colors.accentLight
+                  : colors.surface,
+              },
+            ]}>
+            <Text
+              style={[
+                styles.categoryFilterText,
+                {
+                  color: categoryColor
+                    ? categoryColor.text
+                    : isSelected
+                      ? colors.accent
+                      : colors.muted,
+                },
+              ]}>
+              {label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function formatLocalDateTime(date: Date) {
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 export default function HomeScreen() {
   const { session: authSession, setSession: setAuthSession } = useAuth();
@@ -37,12 +118,22 @@ export default function HomeScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [taskActionError, setTaskActionError] = useState<string | null>(null);
+  const [canRetrySchedule, setCanRetrySchedule] = useState(false);
+  const [isRetryingSchedule, setIsRetryingSchedule] = useState(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<number | null>(null);
   const [deletingTaskId, setDeletingTaskId] = useState<number | null>(null);
-  const [categoryFilter, setCategoryFilter] = useState<TaskCategory | 'all'>(
-    'all',
-  );
-  const [isPlannerExpanded, setIsPlannerExpanded] = useState(false);
+  const [stoppingSeriesId, setStoppingSeriesId] = useState<number | null>(null);
+  const [activePage, setActivePage] = useState<AppPage>('tasks');
+  const [taskCategoryFilter, setTaskCategoryFilter] = useState<
+    TaskCategory | 'all'
+  >('all');
+  const [taskStatusFilter, setTaskStatusFilter] =
+    useState<TaskStatusFilter>('all');
+  const [calendarCategoryFilter, setCalendarCategoryFilter] = useState<
+    TaskCategory | 'all'
+  >('all');
+  const [calendarEventFilter, setCalendarEventFilter] =
+    useState<CalendarEventFilter>('all');
   const [calendarRefreshKey, setCalendarRefreshKey] = useState(0);
   const [calendarFocusDate, setCalendarFocusDate] = useState<string | null>(null);
 
@@ -72,7 +163,10 @@ export default function HomeScreen() {
     }
   }, [authSession]);
 
-  const handleMarkComplete = async (taskId: number) => {
+  const handleTaskStatusChange = async (
+    taskId: number,
+    status: TaskStatus,
+  ) => {
     setTaskActionError(null);
     setUpdatingTaskId(taskId);
 
@@ -80,7 +174,11 @@ export default function HomeScreen() {
       if (!authSession) {
         return;
       }
-      const updatedTask = await markTaskCompleted(taskId, authSession.access_token);
+      const updatedTask = await updateTask(
+        taskId,
+        authSession.access_token,
+        { status },
+      );
       setTasks((currentTasks) =>
         currentTasks.map((task) => (task.task_id === taskId ? updatedTask : task)),
       );
@@ -107,6 +205,110 @@ export default function HomeScreen() {
     );
   };
 
+  const scheduleTasks = async (focusTask?: Task) => {
+    if (!authSession) {
+      setTaskActionError(
+        'Task added, but sign in again to generate calendar sessions.',
+      );
+      return;
+    }
+
+    setCanRetrySchedule(false);
+    setIsRetryingSchedule(true);
+    try {
+      const refreshedTasks = await getTasks(authSession.access_token);
+      setTasks(refreshedTasks);
+
+      const planningTasks = refreshedTasks.filter(
+        (task) => task.status !== 'completed',
+      );
+      const planningEnd = planningTasks.reduce((latest, task) => {
+        const deadline = new Date(task.deadline);
+        return deadline > latest ? deadline : latest;
+      }, new Date(focusTask?.deadline ?? new Date()));
+      const planningStart = new Date();
+      planningStart.setSeconds(0, 0);
+
+      if (planningEnd <= planningStart) {
+        setTaskActionError(
+          focusTask
+            ? 'Task added, but its deadline has passed, so no work sessions could be generated.'
+            : 'No upcoming task deadlines are available to schedule.',
+        );
+        return;
+      }
+
+      const preview = await generateSchedule(
+        authSession.access_token,
+        formatLocalDateTime(planningStart),
+        formatLocalDateTime(planningEnd),
+      );
+      setActivePage('calendar');
+      const scheduledSessions = focusTask
+        ? preview.scheduled.filter(
+            (session) => session.task_id === focusTask.task_id,
+          )
+        : preview.scheduled;
+      const firstSession = scheduledSessions.sort(
+        (first, second) =>
+          new Date(first.start_datetime).getTime() -
+          new Date(second.start_datetime).getTime(),
+      )[0];
+      setCalendarFocusDate(
+        firstSession?.start_datetime ??
+          focusTask?.deadline ??
+          formatLocalDateTime(planningStart),
+      );
+      setCalendarRefreshKey((current) => current + 1);
+
+      const unscheduled = focusTask
+        ? preview.unscheduled.find((task) => task.task_id === focusTask.task_id)
+        : null;
+      if (unscheduled && focusTask) {
+        setTaskActionError(
+          `${unscheduled.remaining_duration_minutes} minutes of "${focusTask.title}" could not be scheduled before its deadline. Check the Calendar for available sessions.`,
+        );
+      } else if (preview.unscheduled.length > 0) {
+        setTaskActionError(
+          `${preview.unscheduled.length} task${preview.unscheduled.length === 1 ? ' still has' : 's still have'} work time left to schedule. Check the Calendar.`,
+        );
+      } else {
+        setTaskActionError(null);
+      }
+    } catch (scheduleError) {
+      setTaskActionError(
+        scheduleError instanceof Error
+          ? `${focusTask ? 'Task added, but ' : ''}calendar sessions could not be generated: ${scheduleError.message}`
+          : `${focusTask ? 'Task added, but ' : ''}calendar sessions could not be generated.`,
+      );
+      setCanRetrySchedule(true);
+    } finally {
+      setIsRetryingSchedule(false);
+    }
+  };
+
+  const handleTaskCreated = (createdTask: Task) => {
+    setTaskCategoryFilter('all');
+    setTaskStatusFilter('all');
+    setTaskActionError(null);
+    setCanRetrySchedule(false);
+    setTasks((currentTasks) =>
+      [...currentTasks, createdTask].sort(
+        (first, second) =>
+          new Date(first.deadline).getTime() -
+          new Date(second.deadline).getTime(),
+      ),
+    );
+    if (!authSession) {
+      setTaskActionError(
+        'Task added, but sign in again to generate calendar sessions.',
+      );
+      return;
+    }
+
+    void scheduleTasks(createdTask);
+  };
+
   const handleDeleteTask = async (taskId: number) => {
     setTaskActionError(null);
     setDeletingTaskId(taskId);
@@ -127,6 +329,39 @@ export default function HomeScreen() {
       );
     } finally {
       setDeletingTaskId(null);
+    }
+  };
+
+  const handleStopRepeating = async (taskSeriesId: number) => {
+    if (!authSession) {
+      return;
+    }
+
+    setTaskActionError(null);
+    setStoppingSeriesId(taskSeriesId);
+    try {
+      const removedTaskIds = await stopTaskSeries(
+        taskSeriesId,
+        authSession.access_token,
+      );
+      const removedTaskIdSet = new Set(removedTaskIds);
+      setTasks((currentTasks) =>
+        currentTasks
+          .filter((task) => !removedTaskIdSet.has(task.task_id))
+          .map((task) =>
+            task.task_series_id === taskSeriesId
+              ? { ...task, repeat_active: false }
+              : task,
+          ),
+      );
+    } catch (stopError) {
+      setTaskActionError(
+        stopError instanceof Error
+          ? stopError.message
+          : 'Could not stop this repeating task.',
+      );
+    } finally {
+      setStoppingSeriesId(null);
     }
   };
 
@@ -199,12 +434,22 @@ export default function HomeScreen() {
     );
   }
 
-  const completedCount = tasks.filter((task) => task.status === 'completed').length;
-  const openCount = tasks.length - completedCount;
-  const filteredTasks =
-    categoryFilter === 'all'
-      ? tasks
-      : tasks.filter((task) => task.category === categoryFilter);
+  const filteredTasks = tasks.filter(
+    (task) =>
+      (taskCategoryFilter === 'all' ||
+        task.category === taskCategoryFilter) &&
+      (taskStatusFilter === 'all' || task.status === taskStatusFilter),
+  );
+  const isTaskFilterActive =
+    taskCategoryFilter !== 'all' || taskStatusFilter !== 'all';
+  const pageTitle =
+    activePage === 'tasks'
+      ? 'My tasks'
+      : 'Calendar';
+  const pageSubtitle =
+    activePage === 'tasks'
+      ? 'Keep every task together, with filters for status and category.'
+      : 'See task deadlines, scheduled work sessions, and recurring fixed schedules.';
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -220,10 +465,8 @@ export default function HomeScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>TASK MANAGER</Text>
-            <Text style={styles.title}>My tasks</Text>
-            <Text style={styles.subtitle}>
-              Add tasks yourself or turn a goal into smaller steps with AI, then track your progress.
-            </Text>
+            <Text style={styles.title}>{pageTitle}</Text>
+            <Text style={styles.subtitle}>{pageSubtitle}</Text>
           </View>
           <View style={styles.headerActions}>
             <Pressable
@@ -242,178 +485,204 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryNumber}>{openCount}</Text>
-            <Text style={styles.summaryLabel}>To do</Text>
-          </View>
-          <View style={styles.summaryDivider} />
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryNumber}>{completedCount}</Text>
-            <Text style={styles.summaryLabel}>Completed</Text>
-          </View>
-          <View style={styles.summaryDivider} />
-          <View style={styles.summaryItem}>
-            <Text style={styles.summaryNumber}>{tasks.length}</Text>
-            <Text style={styles.summaryLabel}>Total</Text>
-          </View>
-        </View>
-
-        {taskActionError ? (
-          <Text style={styles.taskActionError}>{taskActionError}</Text>
-        ) : null}
-
-        <TaskCreationPanel
-          accessToken={authSession.access_token}
-          onTaskCreated={(createdTask) => {
-            setCategoryFilter('all');
-            setCalendarFocusDate(createdTask.deadline);
-            setTasks((currentTasks) =>
-              [...currentTasks, createdTask].sort(
-                (first, second) =>
-                  new Date(first.deadline).getTime() - new Date(second.deadline).getTime(),
-              ),
-            );
-          }}
-          onFixedScheduleCreated={() =>
-            setCalendarRefreshKey((current) => current + 1)
-          }
-        />
-
-        <WeeklyCalendar
-          accessToken={authSession.access_token}
-          categoryFilter={categoryFilter}
-          focusDate={calendarFocusDate}
-          refreshKey={calendarRefreshKey}
-          tasks={tasks}
-        />
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded: isPlannerExpanded }}
-          onPress={() => setIsPlannerExpanded((expanded) => !expanded)}
-          style={({ pressed }) => [
-            styles.plannerToggle,
-            pressed && styles.pressed,
-          ]}>
-          <View style={styles.plannerToggleCopy}>
-            <Text style={styles.sectionTitle}>Plan task time</Text>
-            <Text style={styles.plannerToggleHint}>
-              Optionally get work-time suggestions for your tasks.
-            </Text>
-          </View>
-          <Text style={styles.plannerToggleAction}>
-            {isPlannerExpanded ? 'Hide' : 'Open'}
-          </Text>
-        </Pressable>
-        {isPlannerExpanded ? (
-          <SchedulePlanner
-            onScheduleUpdated={() =>
-              setCalendarRefreshKey((current) => current + 1)
-            }
-          />
-        ) : null}
-
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Your tasks</Text>
-          <Text style={styles.taskCount}>
-            {categoryFilter === 'all'
-              ? `${tasks.length} tasks`
-              : `${filteredTasks.length} of ${tasks.length} tasks`}
-          </Text>
-        </View>
-        <View style={styles.categoryFilters}>
-          {(['all', ...taskCategories] as const).map((category) => {
-            const selected = categoryFilter === category;
-            const label = category === 'all' ? 'All' : category;
-            const categoryColor =
-              category === 'all' ? null : taskCategoryColors[category];
+        <View style={styles.pageTabs}>
+          {pageOptions.map((page) => {
+            const selected = activePage === page.value;
             return (
               <Pressable
-                accessibilityRole="button"
+                accessibilityRole="tab"
                 accessibilityState={{ selected }}
-                key={category}
-                onPress={() => setCategoryFilter(category)}
+                key={page.value}
+                onPress={() => setActivePage(page.value)}
                 style={[
-                  styles.categoryFilter,
-                  {
-                    borderColor: categoryColor
-                      ? categoryColor.text
-                      : selected
-                        ? colors.accent
-                        : colors.border,
-                    backgroundColor: selected
-                      ? categoryColor?.background ?? colors.accentLight
-                      : colors.surface,
-                  },
+                  styles.pageTab,
+                  selected && styles.pageTabSelected,
                 ]}>
                 <Text
                   style={[
-                    styles.categoryFilterText,
-                    {
-                      color: categoryColor
-                        ? categoryColor.text
-                        : selected
-                          ? colors.accent
-                          : colors.muted,
-                    },
+                    styles.pageTabText,
+                    selected && styles.pageTabTextSelected,
                   ]}>
-                  {label}
+                  {page.label}
                 </Text>
               </Pressable>
             );
           })}
         </View>
 
-        {isLoading ? (
-          <View style={styles.messageCard}>
-            <ActivityIndicator size="large" color={colors.accent} />
-            <Text style={styles.messageTitle}>Loading your tasks</Text>
-            <Text style={styles.messageBody}>Connecting to your task manager.</Text>
+        {taskActionError ? (
+          <View style={styles.taskActionNotice}>
+            <Text style={styles.taskActionError}>{taskActionError}</Text>
+            {taskActionError.includes('calendar sessions could not be generated') &&
+            (canRetrySchedule || isRetryingSchedule) ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isRetryingSchedule}
+                onPress={() => void scheduleTasks()}
+                style={({ pressed }) => [
+                  styles.retryButton,
+                  (pressed || isRetryingSchedule) && styles.pressed,
+                ]}>
+                <Text style={styles.retryButtonText}>
+                  {isRetryingSchedule ? 'Retrying schedule…' : 'Retry scheduling'}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
-        ) : error ? (
-          <View style={styles.messageCard}>
-            <Text style={styles.messageTitle}>Couldn’t load tasks</Text>
-            <Text style={styles.messageBody}>{error}</Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void loadTasks()}
-              style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}>
-              <Text style={styles.retryButtonText}>Try again</Text>
-            </Pressable>
-          </View>
-        ) : filteredTasks.length === 0 && tasks.length === 0 ? (
-          <View style={styles.messageCard}>
-            <Text style={styles.emptyIcon}>✓</Text>
-            <Text style={styles.messageTitle}>You’re all caught up</Text>
-            <Text style={styles.messageBody}>
-              There are no tasks yet. Your tasks will appear here once they’re added.
-            </Text>
-          </View>
-        ) : filteredTasks.length === 0 ? (
-          <View style={styles.messageCard}>
-            <Text style={styles.messageTitle}>No {categoryFilter} tasks</Text>
-            <Text style={styles.messageBody}>
-              Choose another category or add a task in this category.
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.taskList}>
-            {filteredTasks.map((task) => (
-              <TaskCard
-                key={task.task_id}
+        ) : null}
+
+        {activePage === 'tasks' ? (
+          <>
+            <View style={styles.sectionHeader}>
+              <View style={styles.taskSectionHeading}>
+                <Text style={styles.sectionTitle}>Your tasks</Text>
+                <Text style={styles.taskCount}>
+                  {isTaskFilterActive
+                    ? `${filteredTasks.length} of ${tasks.length} tasks`
+                    : `${tasks.length} tasks`}
+                </Text>
+              </View>
+              <TaskCreationPanel
                 accessToken={authSession.access_token}
-                task={task}
-                isActionPending={
-                  updatingTaskId !== null || deletingTaskId !== null
-                }
-                isUpdating={updatingTaskId === task.task_id}
-                onMarkComplete={handleMarkComplete}
-                onTaskUpdated={handleTaskUpdated}
-                onDelete={(taskId) => void handleDeleteTask(taskId)}
+                onTaskCreated={handleTaskCreated}
               />
-            ))}
-          </View>
+            </View>
+
+            <CategoryFilters
+              selected={taskCategoryFilter}
+              onSelect={setTaskCategoryFilter}
+            />
+            <View style={styles.categoryFilters}>
+              {taskStatusOptions.map((option) => {
+                const selected = taskStatusFilter === option.value;
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    key={option.value}
+                    onPress={() => setTaskStatusFilter(option.value)}
+                    style={[
+                      styles.categoryFilter,
+                      selected && styles.statusFilterSelected,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.categoryFilterText,
+                        selected && styles.statusFilterTextSelected,
+                      ]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {isLoading ? (
+              <View style={styles.messageCard}>
+                <ActivityIndicator size="large" color={colors.accent} />
+                <Text style={styles.messageTitle}>Loading your tasks</Text>
+                <Text style={styles.messageBody}>
+                  Connecting to your task manager.
+                </Text>
+              </View>
+            ) : error ? (
+              <View style={styles.messageCard}>
+                <Text style={styles.messageTitle}>Couldn’t load tasks</Text>
+                <Text style={styles.messageBody}>{error}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void loadTasks()}
+                  style={({ pressed }) => [
+                    styles.retryButton,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={styles.retryButtonText}>Try again</Text>
+                </Pressable>
+              </View>
+            ) : filteredTasks.length === 0 && tasks.length === 0 ? (
+              <View style={styles.messageCard}>
+                <Text style={styles.emptyIcon}>✓</Text>
+                <Text style={styles.messageTitle}>You’re all caught up</Text>
+                <Text style={styles.messageBody}>
+                  There are no tasks yet. Your tasks will appear here once
+                  they’re added.
+                </Text>
+              </View>
+            ) : filteredTasks.length === 0 ? (
+              <View style={styles.messageCard}>
+                <Text style={styles.messageTitle}>No matching tasks</Text>
+                <Text style={styles.messageBody}>
+                  Try another category or status filter.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.taskList}>
+                {filteredTasks.map((task) => (
+                  <TaskCard
+                    key={task.task_id}
+                    accessToken={authSession.access_token}
+                    task={task}
+                    isActionPending={
+                      updatingTaskId !== null ||
+                      deletingTaskId !== null ||
+                      stoppingSeriesId !== null
+                    }
+                    isUpdating={updatingTaskId === task.task_id}
+                    onStatusChange={handleTaskStatusChange}
+                    onTaskUpdated={handleTaskUpdated}
+                    onDelete={(taskId) => void handleDeleteTask(taskId)}
+                    onStopRepeating={(seriesId) =>
+                      void handleStopRepeating(seriesId)
+                    }
+                  />
+                ))}
+              </View>
+            )}
+          </>
+        ) : (
+          <>
+            <View style={styles.filterPanel}>
+              <Text style={styles.filterLabel}>Show</Text>
+              <View style={styles.categoryFilters}>
+                {calendarEventOptions.map((option) => {
+                  const selected = calendarEventFilter === option.value;
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      key={option.value}
+                      onPress={() => setCalendarEventFilter(option.value)}
+                      style={[
+                        styles.categoryFilter,
+                        selected && styles.statusFilterSelected,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.categoryFilterText,
+                          selected && styles.statusFilterTextSelected,
+                        ]}>
+                        {option.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text style={styles.filterLabel}>Category</Text>
+              <CategoryFilters
+                selected={calendarCategoryFilter}
+                onSelect={setCalendarCategoryFilter}
+              />
+            </View>
+
+            <WeeklyCalendar
+              accessToken={authSession.access_token}
+              categoryFilter={calendarCategoryFilter}
+              eventFilter={calendarEventFilter}
+              focusDate={calendarFocusDate}
+              refreshKey={calendarRefreshKey}
+              tasks={tasks}
+            />
+          </>
         )}
       </ScrollView>
     </SafeAreaView>
@@ -443,6 +712,34 @@ const styles = StyleSheet.create({
   headerActions: {
     alignItems: 'flex-end',
     gap: 8,
+  },
+  pageTabs: {
+    flexDirection: 'row',
+    gap: 4,
+    padding: 4,
+    borderRadius: 16,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  pageTab: {
+    flex: 1,
+    minHeight: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    paddingHorizontal: 8,
+  },
+  pageTabSelected: {
+    backgroundColor: colors.accentLight,
+  },
+  pageTabText: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  pageTabTextSelected: {
+    color: colors.accent,
   },
   eyebrow: {
     color: colors.accent,
@@ -491,76 +788,37 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.72,
   },
-  summaryCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    backgroundColor: colors.surface,
-    borderRadius: 20,
-    paddingVertical: 19,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  summaryItem: {
-    alignItems: 'center',
-    gap: 4,
-  },
-  summaryNumber: {
-    color: colors.text,
-    fontSize: 22,
-    fontWeight: '800',
-  },
-  summaryLabel: {
-    color: colors.muted,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  summaryDivider: {
-    width: 1,
-    height: 34,
-    backgroundColor: colors.border,
-  },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: -8,
+    gap: 12,
+  },
+  taskSectionHeading: {
+    gap: 2,
   },
   sectionTitle: {
     color: colors.text,
     fontSize: 18,
     fontWeight: '700',
   },
-  plannerToggle: {
-    minHeight: 72,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-  },
-  plannerToggleCopy: {
-    flex: 1,
-    gap: 4,
-  },
-  plannerToggleHint: {
-    color: colors.muted,
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  plannerToggleAction: {
-    color: colors.accent,
-    fontSize: 13,
-    fontWeight: '700',
-  },
   taskCount: {
     color: colors.muted,
     fontSize: 13,
+  },
+  filterPanel: {
+    gap: 12,
+    padding: 16,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  filterLabel: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '700',
   },
   categoryFilters: {
     flexDirection: 'row',
@@ -581,12 +839,22 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  statusFilterSelected: {
+    borderColor: colors.accent,
+    backgroundColor: colors.accentLight,
+  },
+  statusFilterTextSelected: {
+    color: colors.accent,
+  },
   taskList: {
     gap: 12,
   },
   taskActionError: {
     color: '#B42318',
     fontSize: 13,
+  },
+  taskActionNotice: {
+    gap: 8,
   },
   messageCard: {
     alignItems: 'center',

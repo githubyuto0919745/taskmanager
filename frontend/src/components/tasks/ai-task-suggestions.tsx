@@ -11,11 +11,12 @@ import { taskColors } from '@/constants/task-theme';
 import {
   suggestTasks,
   type TaskSuggestion,
+  type TaskSuggestionPrefill,
 } from '@/lib/ai-task-suggestions';
 
 type AiTaskSuggestionsProps = {
   accessToken: string;
-  onSelectSuggestion: (suggestion: TaskSuggestion) => void;
+  onSelectSuggestion: (suggestion: TaskSuggestionPrefill) => void;
 };
 
 const priorityLabels: Record<TaskSuggestion['priority'], string> = {
@@ -167,7 +168,10 @@ export function AiTaskSuggestions({
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => {
-                      onSelectSuggestion(suggestion);
+                      onSelectSuggestion({
+                        ...suggestion,
+                        target_deadline: targetDeadline.slice(0, 10),
+                      });
                       setIsExpanded(false);
                     }}
                     style={({ pressed }) => [

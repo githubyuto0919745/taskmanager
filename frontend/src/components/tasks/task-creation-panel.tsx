@@ -1,96 +1,97 @@
 import { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { AiTaskSuggestions } from '@/components/tasks/ai-task-suggestions';
-import { FixedScheduleForm } from '@/components/tasks/fixed-schedule-form';
 import { TaskForm } from '@/components/tasks/task-form';
 import { taskCreationPanelStyles as styles } from '@/components/tasks/task-creation-panel.styles';
-import { type TaskSuggestion } from '@/lib/ai-task-suggestions';
-import { type FixedBlock } from '@/lib/fixed-blocks';
+import { type TaskSuggestionPrefill } from '@/lib/ai-task-suggestions';
 import { type Task } from '@/lib/tasks';
 
 type TaskCreationPanelProps = {
   accessToken: string;
   onTaskCreated: (task: Task) => void;
-  onFixedScheduleCreated: (block: FixedBlock) => void;
 };
-
-type CreationMode = 'task' | 'fixed-schedule';
 
 export function TaskCreationPanel({
   accessToken,
   onTaskCreated,
-  onFixedScheduleCreated,
 }: TaskCreationPanelProps) {
-  const [mode, setMode] = useState<CreationMode>('task');
-  const [taskPrefill, setTaskPrefill] = useState<TaskSuggestion | null>(null);
+  const [isVisible, setIsVisible] = useState(false);
+  const [taskPrefill, setTaskPrefill] =
+    useState<TaskSuggestionPrefill | null>(null);
+  const [taskPrefillVersion, setTaskPrefillVersion] = useState(0);
+
+  const handleClose = () => {
+    setIsVisible(false);
+    setTaskPrefill(null);
+    setTaskPrefillVersion((version) => version + 1);
+  };
 
   const handleTaskCreated = (task: Task) => {
-    setTaskPrefill(null);
+    handleClose();
     onTaskCreated(task);
   };
 
   return (
-    <View style={styles.card}>
-      <View>
-        <Text style={styles.title}>Add</Text>
-        <Text style={styles.description}>
-          Create a task or add a repeating schedule.
-        </Text>
-      </View>
-
-      <View style={styles.tabs}>
-        {([
-          { value: 'task', label: 'Task' },
-          { value: 'fixed-schedule', label: 'Fixed schedule' },
-        ] as const).map((tab) => {
-          const selected = mode === tab.value;
-          return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              key={tab.value}
-              onPress={() => setMode(tab.value)}
-              style={[
-                styles.tab,
-                selected && styles.tabSelected,
-              ]}>
-              <Text
-                style={[
-                  styles.tabText,
-                  selected && styles.tabTextSelected,
-                ]}>
-                {tab.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <View style={[styles.formContent, mode !== 'task' && styles.hidden]}>
-        <AiTaskSuggestions
-          accessToken={accessToken}
-          onSelectSuggestion={setTaskPrefill}
-        />
-        <TaskForm
-          accessToken={accessToken}
-          embedded
-          mode="create"
-          onTaskCreated={handleTaskCreated}
-          prefill={taskPrefill}
-        />
-      </View>
-
-      <View
-        style={[
-          styles.formContent,
-          mode !== 'fixed-schedule' && styles.hidden,
+    <>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setIsVisible(true)}
+        style={({ pressed }) => [
+          styles.addButton,
+          pressed && styles.pressed,
         ]}>
-        <FixedScheduleForm
-          accessToken={accessToken}
-          onCreated={onFixedScheduleCreated}
-        />
-      </View>
-    </View>
+        <Text style={styles.addButtonText}>+ Add task</Text>
+      </Pressable>
+
+      <Modal
+        animationType="slide"
+        onRequestClose={handleClose}
+        transparent
+        visible={isVisible}>
+        <View style={styles.modalBackdrop}>
+          <ScrollView
+            contentContainerStyle={styles.modalScrollContent}
+            keyboardShouldPersistTaps="handled">
+            <View style={styles.modalPanel}>
+              <View style={styles.modalHeader}>
+                <View style={styles.modalHeading}>
+                  <Text style={styles.title}>Create a task</Text>
+                  <Text style={styles.description}>
+                    Add a task or start with an AI suggestion.
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close task form"
+                  onPress={handleClose}
+                  style={({ pressed }) => [
+                    styles.closeButton,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={styles.closeButtonText}>Close</Text>
+                </Pressable>
+              </View>
+
+              <AiTaskSuggestions
+                accessToken={accessToken}
+                onSelectSuggestion={(suggestion) => {
+                  setTaskPrefill(suggestion);
+                  setTaskPrefillVersion((version) => version + 1);
+                }}
+              />
+              <TaskForm
+                accessToken={accessToken}
+                embedded
+                key={taskPrefillVersion}
+                mode="create"
+                onTaskCreated={handleTaskCreated}
+                prefill={taskPrefill}
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
+    </>
   );
 }

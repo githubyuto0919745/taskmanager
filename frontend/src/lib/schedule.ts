@@ -1,31 +1,30 @@
+import { type TaskCategory } from '@/lib/tasks';
+
 export type PlannedBlock = {
   planned_block_id: number;
   task_id: number;
   title: string;
-  start_datetime: string;
-  end_datetime: string;
-  status: 'accepted';
-};
-
-export type ScheduleSuggestion = {
-  task_id: number;
-  title: string;
+  category: TaskCategory;
   priority: 1 | 2 | 3;
   deadline: string;
   estimated_duration_minutes: number;
   start_datetime: string;
   end_datetime: string;
+  status: 'suggested' | 'accepted';
 };
+
+export type ScheduledSession = PlannedBlock;
 
 export type UnscheduledTask = {
   task_id: number;
   title: string;
   deadline: string;
+  remaining_duration_minutes: number;
   reason: string;
 };
 
 export type SchedulePreview = {
-  scheduled: ScheduleSuggestion[];
+  scheduled: ScheduledSession[];
   unscheduled: UnscheduledTask[];
 };
 
@@ -84,25 +83,4 @@ export async function generateSchedule(
   }
 
   return (await response.json()) as SchedulePreview;
-}
-
-export async function acceptScheduleSuggestion(
-  accessToken: string,
-  suggestion: Pick<ScheduleSuggestion, 'task_id' | 'start_datetime' | 'end_datetime'>,
-): Promise<void> {
-  const response = await fetch(`${apiBaseUrl}/schedule/accept`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      task_id: suggestion.task_id,
-      start_datetime: suggestion.start_datetime,
-      end_datetime: suggestion.end_datetime,
-    }),
-  });
-  if (!response.ok) {
-    await throwResponseError(response);
-  }
 }

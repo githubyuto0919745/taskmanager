@@ -1,9 +1,12 @@
+import { type TaskCategory } from '@/lib/tasks';
+
 export type RepeatFrequency = 'none' | 'daily' | 'weekly';
 
 export type FixedBlock = {
   fixed_block_id: number;
   user_id: number;
   title: string;
+  category: TaskCategory;
   start_datetime: string;
   end_datetime: string;
   repeat_frequency: RepeatFrequency;
@@ -14,6 +17,7 @@ export type FixedBlock = {
 export type CreateFixedBlockInput = Pick<
   FixedBlock,
   | 'title'
+  | 'category'
   | 'start_datetime'
   | 'end_datetime'
   | 'repeat_frequency'
@@ -72,4 +76,44 @@ export async function createFixedBlock(
   });
 
   return readResponse<FixedBlock>(response);
+}
+
+export async function updateFixedBlock(
+  fixedBlockId: number,
+  accessToken: string,
+  block: CreateFixedBlockInput,
+): Promise<FixedBlock> {
+  const response = await fetch(`${apiBaseUrl}/fixed-blocks/${fixedBlockId}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(block),
+  });
+
+  return readResponse<FixedBlock>(response);
+}
+
+export async function deleteFixedBlock(
+  fixedBlockId: number,
+  accessToken: string,
+): Promise<void> {
+  const response = await fetch(`${apiBaseUrl}/fixed-blocks/${fixedBlockId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!response.ok) {
+    const data: unknown = await response.json();
+    const detail =
+      typeof data === 'object' && data !== null && 'detail' in data
+        ? data.detail
+        : null;
+    throw new Error(
+      typeof detail === 'string'
+        ? detail
+        : `The server returned an error (${response.status}).`,
+    );
+  }
 }

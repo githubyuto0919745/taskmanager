@@ -5,7 +5,7 @@ import { taskColors } from '@/constants/task-theme';
 
 export const dateTimeInputHint =
   Platform.OS === 'web'
-    ? 'Choose with the calendar and time controls, or type a date and time.'
+    ? 'Choose a date and time; the picker closes after you select.'
     : 'Enter as YYYY-MM-DDTHH:MM.';
 
 export const dateInputHint =
@@ -38,27 +38,6 @@ const webInputStyle: CSSProperties = {
   backgroundColor: taskColors.surface,
   fontSize: 14,
   fontFamily: 'inherit',
-};
-
-const webRowStyle: CSSProperties = {
-  display: 'flex',
-  flexWrap: 'wrap',
-  gap: 10,
-  width: '100%',
-};
-
-const webFieldStyle: CSSProperties = {
-  display: 'flex',
-  flex: '1 1 130px',
-  flexDirection: 'column',
-  gap: 5,
-  minWidth: 0,
-};
-
-const webLabelStyle: CSSProperties = {
-  color: taskColors.muted,
-  fontSize: 12,
-  fontWeight: 600,
 };
 
 const nativeStyles = StyleSheet.create({
@@ -131,41 +110,13 @@ export function DateTimeInput({
   value,
 }: DateTimeInputProps) {
   if (Platform.OS === 'web') {
-    const [date = '', time = ''] = value.split('T', 2);
-    const updateDateTime = (nextDate: string, nextTime: string) => {
-      onChangeText(nextDate || nextTime ? `${nextDate}T${nextTime}` : '');
-    };
-
-    return createElement(
-      'div',
-      { style: webRowStyle },
-      createElement(
-        'label',
-        { style: webFieldStyle },
-        createElement('span', { style: webLabelStyle }, 'Date'),
-        createElement('input', {
-          type: 'date',
-          'aria-label': `${accessibilityLabel} date`,
-          onChange: (event) =>
-            updateDateTime(event.currentTarget.value, time),
-          style: webInputStyle,
-          value: date,
-        }),
-      ),
-      createElement(
-        'label',
-        { style: webFieldStyle },
-        createElement('span', { style: webLabelStyle }, 'Time'),
-        createElement('input', {
-          type: 'time',
-          'aria-label': `${accessibilityLabel} time`,
-          onChange: (event) =>
-            updateDateTime(date, event.currentTarget.value),
-          style: webInputStyle,
-          value: time,
-        }),
-      ),
-    );
+    return createElement('input', {
+      type: 'datetime-local',
+      'aria-label': accessibilityLabel,
+      onChange: (event) => onChangeText(event.currentTarget.value),
+      style: webInputStyle,
+      value,
+    });
   }
 
   return (

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +8,7 @@ from sqlalchemy import text
 from auth import CurrentUser, get_current_user
 from database import engine
 from recurrence import expand_fixed_block_occurrences
+from task_recurrence import ensure_task_occurrences
 
 router = APIRouter(tags=["scheduling"])
 
@@ -24,15 +25,7 @@ class ScheduleRequest(BaseModel):
 
 
 class ScheduleAcceptRequest(BaseModel):
-    task_id: int = Field(gt=0)
-    start_datetime: datetime
-    end_datetime: datetime
-
-    @model_validator(mode="after")
-    def validate_time_range(self) -> "ScheduleAcceptRequest":
-        if self.end_datetime <= self.start_datetime:
-            raise ValueError("end_datetime must be after start_datetime")
-        return self
+    planned_block_id: int = Field(gt=0)
 
 
 @router.get("/schedule/planned")
@@ -41,15 +34,23 @@ def get_planned_schedule(current_user: CurrentUser = Depends(get_current_user)):
         rows = connection.execute(
             text("""
                 SELECT planned_blocks.planned_block_id,
-                       planned_blocks.task_id,
-                       tasks.title,
+                       planned_blocks.task_id, tasks.title, tasks.category,
+                       tasks.priority, tasks.deadline,
+                       CAST(
+                           EXTRACT(
+                               EPOCH FROM (
+                                   planned_blocks.end_datetime
+                                   - planned_blocks.start_datetime
+                               )
+                           ) / 60 AS INTEGER
+                       ) AS estimated_duration_minutes,
                        planned_blocks.start_datetime,
                        planned_blocks.end_datetime,
                        planned_blocks.status
                 FROM planned_blocks
                 JOIN tasks ON tasks.task_id = planned_blocks.task_id
                 WHERE tasks.user_id = :user_id
-                  AND planned_blocks.status = 'accepted'
+                  AND tasks.status != 'completed'
                 ORDER BY planned_blocks.start_datetime
             """),
             {"user_id": current_user.user_id},
@@ -85,13 +86,37 @@ def _find_gaps(
     return gaps
 
 
-def _generate_suggestions(
+def _working_windows(
+    start_datetime: datetime,
+    end_datetime: datetime,
+) -> list[tuple[datetime, datetime]]:
+    windows = []
+    current_date = start_datetime.date()
+    while current_date <= end_datetime.date():
+        day_start = datetime.combine(current_date, time(9))
+        day_end = datetime.combine(current_date, time(21))
+        window_start = max(start_datetime, day_start)
+        window_end = min(end_datetime, day_end)
+        if window_start < window_end:
+            windows.append((window_start, window_end))
+        current_date += timedelta(days=1)
+    return windows
+
+
+def _generate_schedule(
     tasks: list[dict[str, Any]],
     busy_blocks: list[tuple[datetime, datetime]],
     start_datetime: datetime,
     end_datetime: datetime,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    gaps = _find_gaps(start_datetime, end_datetime, busy_blocks)
+    gaps = [
+        gap
+        for window_start, window_end in _working_windows(
+            start_datetime,
+            end_datetime,
+        )
+        for gap in _find_gaps(window_start, window_end, busy_blocks)
+    ]
     scheduled = []
     unscheduled = []
 
@@ -99,27 +124,43 @@ def _generate_suggestions(
         tasks,
         key=lambda item: (item["deadline"], item["priority"], item["task_id"]),
     ):
-        duration = timedelta(minutes=task["estimated_duration_minutes"])
+        remaining_minutes = task["remaining_duration_minutes"]
         for index, (gap_start, gap_end) in enumerate(gaps):
-            slot_end = gap_start + duration
-            if slot_end <= gap_end and slot_end <= task["deadline"]:
+            while remaining_minutes > 0:
+                available_end = min(gap_end, task["deadline"])
+                available_minutes = int(
+                    (available_end - gap_start).total_seconds() // 60
+                )
+                if available_minutes <= 0:
+                    break
+
+                session_minutes = min(60, remaining_minutes, available_minutes)
+                slot_end = gap_start + timedelta(minutes=session_minutes)
                 scheduled.append({
                     "task_id": task["task_id"],
                     "title": task["title"],
+                    "category": task["category"],
                     "priority": task["priority"],
                     "deadline": task["deadline"],
-                    "estimated_duration_minutes": task["estimated_duration_minutes"],
+                    "estimated_duration_minutes": session_minutes,
                     "start_datetime": gap_start,
                     "end_datetime": slot_end,
+                    "status": "accepted",
                 })
-                gaps[index] = (slot_end, gap_end)
+                remaining_minutes -= session_minutes
+                gap_start = slot_end
+                gaps[index] = (gap_start, gap_end)
+
+            if remaining_minutes == 0:
                 break
-        else:
+
+        if remaining_minutes > 0:
             unscheduled.append({
                 "task_id": task["task_id"],
                 "title": task["title"],
                 "deadline": task["deadline"],
-                "reason": "No available gap long enough before the deadline",
+                "remaining_duration_minutes": remaining_minutes,
+                "reason": "Not enough available time before the deadline",
             })
 
     return scheduled, unscheduled
@@ -130,10 +171,15 @@ def generate_schedule(
     request: ScheduleRequest,
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    with engine.connect() as connection:
+    with engine.begin() as connection:
+        ensure_task_occurrences(
+            connection,
+            current_user.user_id,
+            request.end_datetime.date(),
+        )
         task_rows = connection.execute(
             text("""
-                SELECT task_id, title, priority, deadline,
+                SELECT task_id, title, category, priority, deadline,
                        estimated_duration_minutes
                 FROM tasks
                 WHERE user_id = :user_id AND status != 'completed'
@@ -145,7 +191,7 @@ def generate_schedule(
         fixed_block_rows = connection.execute(
             text("""
                 SELECT start_datetime, end_datetime,
-                       repeat_frequency, repeat_until
+                       repeat_frequency, repeat_days, repeat_until
                 FROM fixed_blocks
                 WHERE user_id = :user_id
             """),
@@ -154,7 +200,8 @@ def generate_schedule(
 
         planned_block_rows = connection.execute(
             text("""
-                SELECT planned_blocks.task_id,
+                SELECT planned_blocks.planned_block_id,
+                       planned_blocks.task_id,
                        planned_blocks.start_datetime,
                        planned_blocks.end_datetime
                 FROM planned_blocks
@@ -165,28 +212,74 @@ def generate_schedule(
             {"user_id": current_user.user_id},
         ).mappings().all()
 
-    accepted_task_ids = {row["task_id"] for row in planned_block_rows}
-    pending_tasks = [
-        dict(row)
-        for row in task_rows
-        if row["task_id"] not in accepted_task_ids
-    ]
-    busy_blocks = expand_fixed_block_occurrences(
-        [dict(row) for row in fixed_block_rows],
-        request.start_datetime,
-        request.end_datetime,
-    )
-    busy_blocks.extend(
-        (row["start_datetime"], row["end_datetime"])
-        for row in planned_block_rows
-    )
+        connection.execute(
+            text("""
+                DELETE FROM planned_blocks
+                WHERE status = 'suggested'
+                  AND task_id IN (
+                      SELECT task_id FROM tasks WHERE user_id = :user_id
+                  )
+            """),
+            {"user_id": current_user.user_id},
+        )
 
-    scheduled, unscheduled = _generate_suggestions(
-        pending_tasks,
-        busy_blocks,
-        request.start_datetime,
-        request.end_datetime,
-    )
+        accepted_minutes: dict[int, int] = {}
+        for row in planned_block_rows:
+            duration_minutes = int(
+                (row["end_datetime"] - row["start_datetime"]).total_seconds()
+                // 60
+            )
+            accepted_minutes[row["task_id"]] = (
+                accepted_minutes.get(row["task_id"], 0) + duration_minutes
+            )
+
+        pending_tasks = [
+            {
+                **dict(row),
+                "remaining_duration_minutes": (
+                    row["estimated_duration_minutes"]
+                    - accepted_minutes.get(row["task_id"], 0)
+                ),
+            }
+            for row in task_rows
+            if row["estimated_duration_minutes"]
+            > accepted_minutes.get(row["task_id"], 0)
+        ]
+        busy_blocks = expand_fixed_block_occurrences(
+            [dict(row) for row in fixed_block_rows],
+            request.start_datetime,
+            request.end_datetime,
+        )
+        busy_blocks.extend(
+            (row["start_datetime"], row["end_datetime"])
+            for row in planned_block_rows
+        )
+
+        scheduled, unscheduled = _generate_schedule(
+            pending_tasks,
+            busy_blocks,
+            request.start_datetime,
+            request.end_datetime,
+        )
+
+        for suggestion in scheduled:
+            row = connection.execute(
+                text("""
+                    INSERT INTO planned_blocks (
+                        task_id, start_datetime, end_datetime, status
+                    )
+                    VALUES (
+                        :task_id, :start_datetime, :end_datetime, 'accepted'
+                    )
+                    RETURNING planned_block_id
+                """),
+                {
+                    "task_id": suggestion["task_id"],
+                    "start_datetime": suggestion["start_datetime"],
+                    "end_datetime": suggestion["end_datetime"],
+                },
+            ).mappings().one()
+            suggestion["planned_block_id"] = row["planned_block_id"]
 
     return {
         "scheduled": scheduled,
@@ -200,57 +293,78 @@ def accept_schedule(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     with engine.begin() as connection:
-        task = connection.execute(
+        plan = connection.execute(
             text("""
-                SELECT deadline, estimated_duration_minutes, status
-                FROM tasks
-                WHERE task_id = :task_id AND user_id = :user_id
-                FOR UPDATE
+                SELECT planned_blocks.task_id,
+                       planned_blocks.start_datetime,
+                       planned_blocks.end_datetime,
+                       planned_blocks.status AS plan_status,
+                       tasks.deadline,
+                       tasks.estimated_duration_minutes,
+                       tasks.status AS task_status
+                FROM planned_blocks
+                JOIN tasks ON tasks.task_id = planned_blocks.task_id
+                WHERE planned_blocks.planned_block_id = :planned_block_id
+                  AND tasks.user_id = :user_id
+                FOR UPDATE OF planned_blocks, tasks
             """),
-            {"task_id": request.task_id, "user_id": current_user.user_id},
+            {
+                "planned_block_id": request.planned_block_id,
+                "user_id": current_user.user_id,
+            },
         ).mappings().one_or_none()
 
-        if task is None:
-            raise HTTPException(status_code=404, detail="Task not found")
+        if plan is None:
+            raise HTTPException(status_code=404, detail="Schedule suggestion not found")
 
-        if task["status"] == "completed":
+        if plan["plan_status"] != "suggested":
+            raise HTTPException(
+                status_code=409,
+                detail="This schedule suggestion is no longer available",
+            )
+
+        if plan["task_status"] == "completed":
             raise HTTPException(
                 status_code=409,
                 detail="Cannot schedule a completed task",
             )
 
-        requested_duration = request.end_datetime - request.start_datetime
-        task_duration = timedelta(minutes=task["estimated_duration_minutes"])
-        if requested_duration != task_duration:
+        requested_duration = plan["end_datetime"] - plan["start_datetime"]
+        if requested_duration <= timedelta(0) or requested_duration > timedelta(hours=1):
             raise HTTPException(
                 status_code=422,
-                detail="The scheduled slot must match the task's estimated duration",
+                detail="A task session must be between 1 minute and 60 minutes",
             )
 
-        if request.end_datetime > task["deadline"]:
+        if plan["end_datetime"] > plan["deadline"]:
             raise HTTPException(
                 status_code=422,
                 detail="The scheduled slot must end by the task deadline",
             )
 
-        existing_plan = connection.execute(
+        accepted_minutes = int(connection.execute(
             text("""
-                SELECT planned_block_id
+                SELECT COALESCE(
+                    SUM(EXTRACT(EPOCH FROM (end_datetime - start_datetime)) / 60),
+                    0
+                )
                 FROM planned_blocks
-                WHERE task_id = :task_id
+                WHERE task_id = :task_id AND status = 'accepted'
             """),
-            {"task_id": request.task_id},
-        ).scalar_one_or_none()
-        if existing_plan is not None:
+            {"task_id": plan["task_id"]},
+        ).scalar_one())
+        if accepted_minutes + requested_duration.total_seconds() / 60 > plan[
+            "estimated_duration_minutes"
+        ]:
             raise HTTPException(
                 status_code=409,
-                detail="Task already has a planned block",
+                detail="Accepted sessions exceed the task's estimated duration",
             )
 
         fixed_block_rows = connection.execute(
             text("""
                 SELECT start_datetime, end_datetime,
-                       repeat_frequency, repeat_until
+                       repeat_frequency, repeat_days, repeat_until
                 FROM fixed_blocks
                 WHERE user_id = :user_id
             """),
@@ -258,12 +372,12 @@ def accept_schedule(
         ).mappings().all()
         fixed_occurrences = expand_fixed_block_occurrences(
             [dict(row) for row in fixed_block_rows],
-            request.start_datetime,
-            request.end_datetime,
+            plan["start_datetime"],
+            plan["end_datetime"],
         )
         if any(
-            fixed_start < request.end_datetime
-            and fixed_end > request.start_datetime
+            fixed_start < plan["end_datetime"]
+            and fixed_end > plan["start_datetime"]
             for fixed_start, fixed_end in fixed_occurrences
         ):
             raise HTTPException(
@@ -284,8 +398,8 @@ def accept_schedule(
             """),
             {
                 "user_id": current_user.user_id,
-                "start_datetime": request.start_datetime,
-                "end_datetime": request.end_datetime,
+                "start_datetime": plan["start_datetime"],
+                "end_datetime": plan["end_datetime"],
             },
         ).scalar_one_or_none()
         if planned_block_conflict is not None:
@@ -296,20 +410,22 @@ def accept_schedule(
 
         row = connection.execute(
             text("""
-                INSERT INTO planned_blocks (
-                    task_id, start_datetime, end_datetime, status
-                )
-                VALUES (
-                    :task_id, :start_datetime, :end_datetime, 'accepted'
-                )
+                UPDATE planned_blocks
+                SET status = 'accepted'
+                WHERE planned_block_id = :planned_block_id
+                  AND status = 'suggested'
                 RETURNING planned_block_id, task_id, start_datetime,
                           end_datetime, status
             """),
             {
-                "task_id": request.task_id,
-                "start_datetime": request.start_datetime,
-                "end_datetime": request.end_datetime,
+                "planned_block_id": request.planned_block_id,
             },
-        ).mappings().one()
+        ).mappings().one_or_none()
+
+        if row is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This schedule suggestion is no longer available",
+            )
 
     return dict(row)

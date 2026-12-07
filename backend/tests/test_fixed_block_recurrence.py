@@ -55,6 +55,24 @@ class FixedBlockRecurrenceTests(unittest.TestCase):
             ],
         )
 
+    def test_repeating_block_uses_clock_duration_when_saved_end_date_spans_days(self):
+        block = {
+            "start_datetime": datetime(2026, 12, 7, 17),
+            "end_datetime": datetime(2026, 12, 31, 18, 30),
+            "repeat_frequency": "daily",
+            "repeat_days": [],
+            "repeat_until": date(2027, 1, 27),
+        }
+
+        self.assertEqual(
+            expand_fixed_block_occurrences(
+                [block],
+                datetime(2026, 12, 8),
+                datetime(2026, 12, 9),
+            ),
+            [(datetime(2026, 12, 8, 17), datetime(2026, 12, 8, 18, 30))],
+        )
+
     def test_weekly_repeats_same_weekday(self):
         block = {
             "start_datetime": datetime(2026, 12, 7, 9),
@@ -127,6 +145,27 @@ class FixedBlockRecurrenceTests(unittest.TestCase):
                 repeat_days=[1],
                 repeat_until=date(2026, 12, 6),
             )
+
+    def test_repeating_block_must_start_and_end_on_the_same_date(self):
+        for frequency, repeat_days in (("daily", []), ("weekly", [1])):
+            with self.subTest(frequency=frequency):
+                with self.assertRaises(ValidationError):
+                    FixedBlockCreate(
+                        title="Workout",
+                        start_datetime=datetime(2026, 12, 7, 17),
+                        end_datetime=datetime(2026, 12, 8, 18, 30),
+                        repeat_frequency=frequency,
+                        repeat_days=repeat_days,
+                    )
+
+    def test_one_time_block_can_span_multiple_dates(self):
+        block = FixedBlockCreate(
+            title="Trip",
+            start_datetime=datetime(2026, 12, 7, 17),
+            end_datetime=datetime(2026, 12, 8, 18, 30),
+        )
+
+        self.assertEqual(block.end_datetime.date(), date(2026, 12, 8))
 
     def test_weekly_requires_at_least_one_day(self):
         with self.assertRaises(ValidationError):

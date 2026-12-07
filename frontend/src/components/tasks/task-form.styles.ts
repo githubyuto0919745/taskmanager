@@ -77,11 +77,80 @@ export const taskFormStyles = StyleSheet.create({
   priorityOptionTextSelected: {
     color: taskColors.accent,
   },
+  repeatOptions: {
+    flexDirection: 'row',
+    gap: 7,
+  },
+  repeatOption: {
+    flex: 1,
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: taskColors.border,
+    backgroundColor: taskColors.surface,
+    paddingHorizontal: 5,
+  },
+  repeatOptionSelected: {
+    borderColor: taskColors.accent,
+    backgroundColor: taskColors.accentLight,
+  },
+  repeatOptionText: {
+    color: taskColors.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  repeatOptionTextSelected: {
+    color: taskColors.accent,
+  },
+  repeatDays: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 10,
+  },
+  repeatDay: {
+    minWidth: 42,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: taskColors.border,
+    backgroundColor: taskColors.surface,
+    paddingHorizontal: 8,
+  },
+  repeatDaySelected: {
+    borderColor: taskColors.accent,
+    backgroundColor: taskColors.accentLight,
+  },
+  repeatDayText: {
+    color: taskColors.muted,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  repeatDayTextSelected: {
+    color: taskColors.accent,
+  },
+  repeatEnd: {
+    gap: 8,
+    marginTop: 10,
+  },
+  repeatEndToggle: {
+    color: taskColors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   categoryDropdown: {
     position: 'relative',
   },
-  categoryDropdownOpen: {
-    zIndex: 10,
+  categoryPicker: {
+    position: 'relative',
+  },
+  categoryPickerOpen: {
+    zIndex: 30,
+    elevation: 12,
   },
   categoryTrigger: {
     minHeight: 44,

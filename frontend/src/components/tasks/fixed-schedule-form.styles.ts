@@ -39,6 +39,15 @@ export const fixedScheduleFormStyles = StyleSheet.create({
     gap: 7,
     marginTop: 10,
   },
+  repeatEnd: {
+    gap: 8,
+    marginTop: 10,
+  },
+  endDateToggle: {
+    color: taskColors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   repeatDay: {
     minWidth: 42,
     minHeight: 36,

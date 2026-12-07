@@ -1,18 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 
 import {
+  DateInput,
   DateTimeInput,
   dateTimeInputHint,
+  isCompleteDate,
   isCompleteDateTime,
 } from '@/components/date-time-input';
-import { taskCategories, taskCategoryColors } from '@/constants/task-categories';
-import { type TaskSuggestion } from '@/lib/ai-task-suggestions';
+import { CategoryPicker } from '@/components/category-picker';
+import { type TaskSuggestionPrefill } from '@/lib/ai-task-suggestions';
 import {
   createTask,
   updateTask,
   type Task,
   type TaskCategory,
+  type TaskRepeatFrequency,
 } from '@/lib/tasks';
 import { taskFormStyles as styles } from '@/components/tasks/task-form.styles';
 import { taskColors } from '@/constants/task-theme';
@@ -23,13 +26,29 @@ const priorityLabels: Record<Task['priority'], string> = {
   3: 'Low priority',
 };
 
+const repeatOptions: { value: TaskRepeatFrequency; label: string }[] = [
+  { value: 'none', label: 'No repeat' },
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekly', label: 'Weekly' },
+];
+
+const weekdays = [
+  { value: 1, label: 'Mon' },
+  { value: 2, label: 'Tue' },
+  { value: 3, label: 'Wed' },
+  { value: 4, label: 'Thu' },
+  { value: 5, label: 'Fri' },
+  { value: 6, label: 'Sat' },
+  { value: 7, label: 'Sun' },
+];
+
 type TaskFormProps = {
   accessToken: string;
 } & (
   | {
       mode: 'create';
       embedded?: boolean;
-      prefill?: TaskSuggestion | null;
+      prefill?: TaskSuggestionPrefill | null;
       onTaskCreated: (task: Task) => void;
     }
   | {
@@ -57,7 +76,11 @@ export function TaskForm(props: TaskFormProps) {
   const isEmbedded = props.mode === 'create' && props.embedded === true;
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [formMessage, setFormMessage] = useState<string | null>(null);
+  const [formMessage, setFormMessage] = useState<string | null>(
+    taskSuggestion
+      ? 'Review the suggested details, then add the task when ready.'
+      : null,
+  );
   const [titleInput, setTitleInput] = useState(
     taskBeingEdited?.title ?? taskSuggestion?.title ?? '',
   );
@@ -67,7 +90,6 @@ export function TaskForm(props: TaskFormProps) {
   const [categoryInput, setCategoryInput] = useState<TaskCategory>(
     taskBeingEdited?.category ?? 'Other',
   );
-  const [isCategoryMenuOpen, setIsCategoryMenuOpen] = useState(false);
   const [priorityInput, setPriorityInput] = useState<Task['priority']>(
     taskBeingEdited?.priority ?? taskSuggestion?.priority ?? 2,
   );
@@ -85,20 +107,15 @@ export function TaskForm(props: TaskFormProps) {
         ? String(taskSuggestion.estimated_duration_minutes)
         : '',
   );
-
-  useEffect(() => {
-    if (!taskSuggestion) {
-      return;
-    }
-
-    setTitleInput(taskSuggestion.title);
-    setDescriptionInput(taskSuggestion.description);
-    setPriorityInput(taskSuggestion.priority);
-    setDeadlineInput(toDeadlineInput(taskSuggestion.deadline));
-    setDurationInput(String(taskSuggestion.estimated_duration_minutes));
-    setFormError(null);
-    setFormMessage('Review the suggested details, then add the task when ready.');
-  }, [taskSuggestion]);
+  const [repeatFrequency, setRepeatFrequency] =
+    useState<TaskRepeatFrequency>('none');
+  const [repeatDays, setRepeatDays] = useState<number[]>([]);
+  const [repeatUntil, setRepeatUntil] = useState(
+    taskSuggestion?.target_deadline ?? '',
+  );
+  const [isRepeatEndEnabled, setIsRepeatEndEnabled] = useState(
+    taskSuggestion !== null,
+  );
 
   const handleSaveTask = async () => {
     setFormError(null);
@@ -115,6 +132,24 @@ export function TaskForm(props: TaskFormProps) {
     }
     if (!Number.isInteger(duration) || duration <= 0) {
       setFormError('Estimated duration must be a positive number of minutes.');
+      return;
+    }
+    if (
+      props.mode === 'create' &&
+      repeatFrequency === 'weekly' &&
+      repeatDays.length === 0
+    ) {
+      setFormError('Choose at least one weekday for a weekly task.');
+      return;
+    }
+    if (
+      props.mode === 'create' &&
+      repeatFrequency !== 'none' &&
+      isRepeatEndEnabled &&
+      (!isCompleteDate(repeatUntil) ||
+        repeatUntil < deadlineInput.slice(0, 10))
+    ) {
+      setFormError('Choose a last repeat date on or after the first deadline.');
       return;
     }
 
@@ -140,6 +175,12 @@ export function TaskForm(props: TaskFormProps) {
         const createdTask = await createTask(props.accessToken, {
           ...taskInput,
           status: 'todo',
+          repeat_frequency: repeatFrequency,
+          repeat_days: repeatFrequency === 'weekly' ? repeatDays : [],
+          repeat_until:
+            repeatFrequency !== 'none' && isRepeatEndEnabled
+              ? repeatUntil
+              : null,
         });
         props.onTaskCreated(createdTask);
         setTitleInput('');
@@ -147,6 +188,10 @@ export function TaskForm(props: TaskFormProps) {
         setCategoryInput('Other');
         setDeadlineInput('');
         setDurationInput('');
+        setRepeatFrequency('none');
+        setRepeatDays([]);
+        setRepeatUntil('');
+        setIsRepeatEndEnabled(false);
         setFormMessage('Task added to your list.');
       }
     } catch (saveError) {
@@ -208,100 +253,150 @@ export function TaskForm(props: TaskFormProps) {
         />
       </View>
 
+      <CategoryPicker onChange={setCategoryInput} value={categoryInput} />
+
       <View>
-        <Text style={styles.fieldLabel}>Category</Text>
-        <View
-          style={[
-            styles.categoryDropdown,
-            isCategoryMenuOpen && styles.categoryDropdownOpen,
-          ]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Category: ${categoryInput}`}
-            accessibilityState={{ expanded: isCategoryMenuOpen }}
-            onPress={() => setIsCategoryMenuOpen((isOpen) => !isOpen)}
-            style={[
-              styles.categoryTrigger,
-              {
-                backgroundColor: taskCategoryColors[categoryInput].background,
-                borderColor: taskCategoryColors[categoryInput].text,
-              },
-            ]}>
-            <View style={styles.categorySelection}>
-              <View
-                style={[
-                  styles.categoryDot,
-                  { backgroundColor: taskCategoryColors[categoryInput].text },
-                ]}
-              />
-              <Text
-                style={[
-                  styles.categoryOptionText,
-                  { color: taskCategoryColors[categoryInput].text },
-                ]}>
-                {categoryInput}
-              </Text>
-            </View>
-            <Text
-              style={[
-                styles.categoryChevron,
-                { color: taskCategoryColors[categoryInput].text },
-              ]}>
-              {isCategoryMenuOpen ? '⌃' : '⌄'}
-            </Text>
-          </Pressable>
-          {isCategoryMenuOpen ? (
-            <View style={styles.categoryMenu}>
-              {taskCategories.map((category) => {
-                const selected = categoryInput === category;
-                const categoryColor = taskCategoryColors[category];
+        <Text style={styles.fieldLabel}>Deadline</Text>
+        <DateTimeInput
+          accessibilityLabel="Deadline"
+          onChangeText={(value) => {
+            setDeadlineInput(value);
+            if (
+              repeatFrequency === 'weekly' &&
+              repeatDays.length === 0 &&
+              isCompleteDateTime(value)
+            ) {
+              const weekday = new Date(value).getDay();
+              setRepeatDays([weekday === 0 ? 7 : weekday]);
+            }
+          }}
+          placeholder="2026-12-10T17:00"
+          value={deadlineInput}
+        />
+        <Text style={styles.inputHint}>{dateTimeInputHint}</Text>
+      </View>
+
+      {props.mode === 'create' ? (
+        <View>
+          <Text style={styles.fieldLabel}>Repeat</Text>
+          <View style={styles.repeatOptions}>
+            {repeatOptions.map((option) => {
+              const selected = repeatFrequency === option.value;
+              return (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  key={option.value}
+                  onPress={() => {
+                    setRepeatFrequency(option.value);
+                    setFormError(null);
+                    if (option.value === 'none') {
+                      setRepeatDays([]);
+                      setRepeatUntil('');
+                      setIsRepeatEndEnabled(false);
+                    } else if (
+                      option.value === 'weekly' &&
+                      repeatDays.length === 0 &&
+                      isCompleteDateTime(deadlineInput)
+                    ) {
+                      const weekday = new Date(deadlineInput).getDay();
+                      setRepeatDays([weekday === 0 ? 7 : weekday]);
+                    }
+                  }}
+                  style={[
+                    styles.repeatOption,
+                    selected && styles.repeatOptionSelected,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.repeatOptionText,
+                      selected && styles.repeatOptionTextSelected,
+                    ]}>
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {repeatFrequency === 'weekly' ? (
+            <View style={styles.repeatDays}>
+              {weekdays.map((weekday) => {
+                const selected = repeatDays.includes(weekday.value);
                 return (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`Select ${category} category`}
                     accessibilityState={{ selected }}
-                    key={category}
-                    onPress={() => {
-                      setCategoryInput(category);
-                      setIsCategoryMenuOpen(false);
-                    }}
+                    key={weekday.value}
+                    onPress={() =>
+                      setRepeatDays((current) =>
+                        selected
+                          ? current.filter((day) => day !== weekday.value)
+                          : [...current, weekday.value].sort(),
+                      )
+                    }
                     style={[
-                      styles.categoryMenuOption,
-                      selected && {
-                        backgroundColor: categoryColor.background,
-                      },
+                      styles.repeatDay,
+                      selected && styles.repeatDaySelected,
                     ]}>
-                    <View
-                      style={[
-                        styles.categoryDot,
-                        { backgroundColor: categoryColor.text },
-                      ]}
-                    />
                     <Text
                       style={[
-                        styles.categoryOptionText,
-                        { color: categoryColor.text },
+                        styles.repeatDayText,
+                        selected && styles.repeatDayTextSelected,
                       ]}>
-                      {category}
+                      {weekday.label}
                     </Text>
                   </Pressable>
                 );
               })}
             </View>
           ) : null}
+          {repeatFrequency !== 'none' ? (
+            <Text style={styles.inputHint}>
+              The reviewed task details repeat; each date is tracked
+              separately.
+            </Text>
+          ) : null}
+          {repeatFrequency !== 'none' ? (
+            <View style={styles.repeatEnd}>
+              {isRepeatEndEnabled ? (
+                <>
+                  <Text style={styles.fieldLabel}>Last repeat date</Text>
+                  <DateInput
+                    accessibilityLabel="Last repeat date"
+                    onChangeText={setRepeatUntil}
+                    value={repeatUntil}
+                  />
+                  <Text style={styles.inputHint}>
+                    {taskSuggestion
+                      ? 'Defaults to the AI goal deadline. Change it if needed.'
+                      : 'The task repeats through this date. Leave it unset for no end date.'}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setIsRepeatEndEnabled(false);
+                      setRepeatUntil('');
+                    }}>
+                    <Text style={styles.repeatEndToggle}>Remove end date</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setIsRepeatEndEnabled(true)}>
+                  <Text style={styles.repeatEndToggle}>
+                    + Set an end date (optional)
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          ) : null}
         </View>
-      </View>
-
-      <View>
-        <Text style={styles.fieldLabel}>Deadline</Text>
-        <DateTimeInput
-          accessibilityLabel="Deadline"
-          onChangeText={setDeadlineInput}
-          placeholder="2026-12-10T17:00"
-          value={deadlineInput}
-        />
-        <Text style={styles.inputHint}>{dateTimeInputHint}</Text>
-      </View>
+      ) : props.task.task_series_id !== null ? (
+        <Text style={styles.inputHint}>
+          This is one occurrence. Editing it won’t change future repeats.
+        </Text>
+      ) : null}
 
       <View>
         <Text style={styles.fieldLabel}>Estimated minutes</Text>

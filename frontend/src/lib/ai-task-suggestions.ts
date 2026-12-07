@@ -6,6 +6,10 @@ export type TaskSuggestion = {
   estimated_duration_minutes: number;
 };
 
+export type TaskSuggestionPrefill = TaskSuggestion & {
+  target_deadline: string;
+};
+
 const apiBaseUrl = process.env.EXPO_PUBLIC_API_URL ?? 'http://127.0.0.1:8000';
 
 export async function suggestTasks(

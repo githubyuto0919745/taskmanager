@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   Text,
   View,
 } from 'react-native';
 
+import { FixedScheduleForm } from '@/components/tasks/fixed-schedule-form';
 import { taskCategoryColors } from '@/constants/task-categories';
 import { taskColors as colors } from '@/constants/task-theme';
 import {
+  deleteFixedBlock,
   getFixedBlocks,
   type FixedBlock,
 } from '@/lib/fixed-blocks';
@@ -22,6 +25,7 @@ import { type Task, type TaskCategory } from '@/lib/tasks';
 type WeeklyCalendarProps = {
   accessToken: string;
   categoryFilter: TaskCategory | 'all';
+  eventFilter: 'all' | 'tasks' | 'fixed';
   focusDate: string | null;
   refreshKey: number;
   tasks: Task[];
@@ -32,8 +36,9 @@ type CalendarEvent = {
   title: string;
   start: Date;
   end: Date | null;
-  kind: 'Planned' | 'Due' | 'Busy';
+  kind: 'Scheduled' | 'Due' | 'Busy';
   category: TaskCategory | null;
+  fixedBlockId?: number;
 };
 
 function startOfWeek(date: Date) {
@@ -153,12 +158,12 @@ function formatDuration(minutes: number) {
 }
 
 function eventColors(event: CalendarEvent) {
-  if (event.kind === 'Busy') {
-    return { background: '#EEF0F4', text: '#586174' };
-  }
-
   if (event.category) {
     return taskCategoryColors[event.category];
+  }
+
+  if (event.kind === 'Busy') {
+    return { background: '#EEF0F4', text: '#586174' };
   }
 
   return { background: colors.accentLight, text: colors.accent };
@@ -167,6 +172,7 @@ function eventColors(event: CalendarEvent) {
 export function WeeklyCalendar({
   accessToken,
   categoryFilter,
+  eventFilter,
   focusDate,
   refreshKey,
   tasks,
@@ -174,6 +180,11 @@ export function WeeklyCalendar({
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date()));
   const [plannedBlocks, setPlannedBlocks] = useState<PlannedBlock[]>([]);
   const [fixedBlocks, setFixedBlocks] = useState<FixedBlock[]>([]);
+  const [isCreatingBlock, setIsCreatingBlock] = useState(false);
+  const [editingBlock, setEditingBlock] = useState<FixedBlock | null>(null);
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
+  const [isDeletingBlock, setIsDeletingBlock] = useState(false);
+  const [fixedActionError, setFixedActionError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -230,6 +241,9 @@ export function WeeklyCalendar({
       categoryFilter === 'all' || task.category === categoryFilter;
 
     for (const block of plannedBlocks) {
+      if (eventFilter === 'fixed') {
+        continue;
+      }
       const task = taskById.get(block.task_id);
       if (!task || !matchesCategory(task)) {
         continue;
@@ -239,12 +253,18 @@ export function WeeklyCalendar({
         title: task.title,
         start: new Date(block.start_datetime),
         end: new Date(block.end_datetime),
-        kind: 'Planned',
+        kind: 'Scheduled',
         category: task.category,
       });
     }
 
     for (const block of fixedBlocks) {
+      if (eventFilter === 'tasks') {
+        continue;
+      }
+      if (categoryFilter !== 'all' && block.category !== categoryFilter) {
+        continue;
+      }
       for (const occurrence of getFixedBlockOccurrences(
         block,
         weekStart,
@@ -256,12 +276,16 @@ export function WeeklyCalendar({
           start: occurrence.start,
           end: occurrence.end,
           kind: 'Busy',
-          category: null,
+          category: block.category,
+          fixedBlockId: block.fixed_block_id,
         });
       }
     }
 
     for (const task of tasks) {
+      if (eventFilter === 'fixed') {
+        continue;
+      }
       if (!matchesCategory(task)) {
         continue;
       }
@@ -280,11 +304,60 @@ export function WeeklyCalendar({
     }
 
     return events;
-  }, [categoryFilter, fixedBlocks, plannedBlocks, tasks, weekStart]);
+  }, [categoryFilter, eventFilter, fixedBlocks, plannedBlocks, tasks, weekStart]);
+
+  const handleFixedBlockUpdated = (updatedBlock: FixedBlock) => {
+    setFixedBlocks((current) =>
+      current.map((block) =>
+        block.fixed_block_id === updatedBlock.fixed_block_id
+          ? updatedBlock
+          : block,
+      ),
+    );
+    setEditingBlock(null);
+    setIsConfirmingDelete(false);
+    setFixedActionError(null);
+  };
+
+  const handleFixedBlockCreated = (createdBlock: FixedBlock) => {
+    setFixedBlocks((current) => [...current, createdBlock]);
+    setIsCreatingBlock(false);
+    setFixedActionError(null);
+  };
+
+  const handleDeleteFixedBlock = async () => {
+    if (!editingBlock) {
+      return;
+    }
+
+    setIsDeletingBlock(true);
+    setFixedActionError(null);
+    try {
+      await deleteFixedBlock(editingBlock.fixed_block_id, accessToken);
+      setFixedBlocks((current) =>
+        current.filter(
+          (block) => block.fixed_block_id !== editingBlock.fixed_block_id,
+        ),
+      );
+      setEditingBlock(null);
+      setIsConfirmingDelete(false);
+    } catch (deleteError) {
+      setFixedActionError(
+        deleteError instanceof Error
+          ? deleteError.message
+          : 'Could not delete this fixed schedule.',
+      );
+    } finally {
+      setIsDeletingBlock(false);
+    }
+  };
 
   const plannedMinutesByDay = useMemo(() => {
     const minutes = new Map<string, number>();
     const taskById = new Map(tasks.map((task) => [task.task_id, task]));
+    if (eventFilter === 'fixed') {
+      return minutes;
+    }
     for (const block of plannedBlocks) {
       const task = taskById.get(block.task_id);
       if (!task || (categoryFilter !== 'all' && task.category !== categoryFilter)) {
@@ -302,10 +375,16 @@ export function WeeklyCalendar({
       minutes.set(key, (minutes.get(key) ?? 0) + duration);
     }
     return minutes;
-  }, [categoryFilter, plannedBlocks, tasks]);
+  }, [categoryFilter, eventFilter, plannedBlocks, tasks]);
 
   const currentWeekStart = startOfWeek(new Date());
   const isCurrentWeek = dateKey(weekStart) === dateKey(currentWeekStart);
+  const legendKinds: CalendarEvent['kind'][] =
+    eventFilter === 'fixed'
+      ? ['Busy']
+      : eventFilter === 'tasks'
+        ? ['Scheduled', 'Due']
+        : ['Scheduled', 'Due', 'Busy'];
 
   return (
     <View style={styles.card}>
@@ -313,7 +392,7 @@ export function WeeklyCalendar({
         <View style={styles.headerCopy}>
           <Text style={styles.title}>Weekly calendar</Text>
           <Text style={styles.subtitle}>
-            Tasks appear only in their deadline week and follow the category filter. Use arrows to browse; accepted work slots appear as timed blocks.
+            Tasks appear on their deadline, and the scheduler places work sessions in available time. Categories filter tasks and fixed schedules. Tap a fixed schedule to edit or delete its series.
           </Text>
         </View>
         <Pressable
@@ -329,6 +408,19 @@ export function WeeklyCalendar({
           </Text>
         </Pressable>
       </View>
+
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => {
+          setFixedActionError(null);
+          setIsCreatingBlock(true);
+        }}
+        style={({ pressed }) => [
+          styles.addScheduleButton,
+          pressed && styles.pressed,
+        ]}>
+        <Text style={styles.addScheduleButtonText}>+ Add fixed schedule</Text>
+      </Pressable>
 
       <View style={styles.weekNavigation}>
         <Pressable
@@ -366,7 +458,7 @@ export function WeeklyCalendar({
       </View>
 
       <View style={styles.legend}>
-        {(['Planned', 'Due', 'Busy'] as const).map((kind) => {
+        {legendKinds.map((kind) => {
           const swatch =
             kind === 'Busy'
               ? eventColors({
@@ -430,6 +522,49 @@ export function WeeklyCalendar({
                       const timeLabel = event.end
                         ? `${formatTime(event.start)}–${formatTime(event.end)}`
                         : `Due ${formatTime(event.start)}`;
+                        const eventContent = (
+                          <>
+                            <Text
+                              style={[
+                                styles.eventKind,
+                                { color: eventColor.text },
+                              ]}>
+                              {event.kind}
+                              {event.category ? ` · ${event.category}` : ''}
+                            </Text>
+                            <Text numberOfLines={2} style={styles.eventTitle}>
+                              {event.title}
+                            </Text>
+                            <Text style={styles.eventTime}>{timeLabel}</Text>
+                          </>
+                        );
+                      if (event.fixedBlockId !== undefined) {
+                        return (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Edit ${event.title} fixed schedule series`}
+                            key={event.id}
+                            onPress={() => {
+                              const block = fixedBlocks.find(
+                                (item) =>
+                                  item.fixed_block_id === event.fixedBlockId,
+                              );
+                              if (block) {
+                                setIsCreatingBlock(false);
+                                setEditingBlock(block);
+                                setIsConfirmingDelete(false);
+                                setFixedActionError(null);
+                              }
+                            }}
+                            style={[
+                              styles.event,
+                              { backgroundColor: eventColor.background },
+                            ]}>
+                            {eventContent}
+                          </Pressable>
+                        );
+                      }
+
                       return (
                         <View
                           key={event.id}
@@ -437,20 +572,7 @@ export function WeeklyCalendar({
                             styles.event,
                             { backgroundColor: eventColor.background },
                           ]}>
-                          <Text
-                            style={[
-                              styles.eventKind,
-                              { color: eventColor.text },
-                            ]}>
-                            {event.kind}
-                            {event.category ? ` · ${event.category}` : ''}
-                          </Text>
-                          <Text
-                            numberOfLines={2}
-                            style={styles.eventTitle}>
-                            {event.title}
-                          </Text>
-                          <Text style={styles.eventTime}>{timeLabel}</Text>
+                          {eventContent}
                         </View>
                       );
                     })
@@ -461,6 +583,107 @@ export function WeeklyCalendar({
           })}
         </ScrollView>
       )}
+      <Modal
+        animationType="fade"
+        onRequestClose={() => {
+          setIsCreatingBlock(false);
+          setEditingBlock(null);
+          setIsConfirmingDelete(false);
+        }}
+        transparent
+        visible={isCreatingBlock || editingBlock !== null}>
+        <View style={styles.modalBackdrop}>
+          <ScrollView
+            contentContainerStyle={styles.modalScrollContent}
+            keyboardShouldPersistTaps="handled">
+            <View style={styles.modalPanel}>
+              <Text style={styles.modalTitle}>
+                {isConfirmingDelete
+                  ? 'Delete fixed schedule?'
+                  : isCreatingBlock
+                    ? 'Add fixed schedule'
+                    : 'Edit fixed schedule'}
+              </Text>
+              <Text style={styles.modalDescription}>
+                {isConfirmingDelete
+                  ? `This will delete "${editingBlock?.title}" and every occurrence in its series.`
+                  : isCreatingBlock
+                    ? 'Block off time so task sessions are scheduled around it.'
+                    : 'Changes apply to the entire series, including all repeating occurrences.'}
+              </Text>
+              {fixedActionError ? (
+                <Text style={styles.error}>{fixedActionError}</Text>
+              ) : null}
+              {isCreatingBlock ? (
+                <>
+                  <FixedScheduleForm
+                    accessToken={accessToken}
+                    mode="create"
+                    onCreated={handleFixedBlockCreated}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setIsCreatingBlock(false)}
+                    style={({ pressed }) => [
+                      styles.modalCancelButton,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.modalCancelButtonText}>Cancel</Text>
+                  </Pressable>
+                </>
+              ) : editingBlock && isConfirmingDelete ? (
+                <View style={styles.modalActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isDeletingBlock}
+                    onPress={() => setIsConfirmingDelete(false)}
+                    style={({ pressed }) => [
+                      styles.modalSecondaryButton,
+                      (pressed || isDeletingBlock) && styles.pressed,
+                    ]}>
+                    <Text style={styles.modalSecondaryButtonText}>
+                      Keep schedule
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={isDeletingBlock}
+                    onPress={() => void handleDeleteFixedBlock()}
+                    style={({ pressed }) => [
+                      styles.modalDeleteButton,
+                      (pressed || isDeletingBlock) && styles.pressed,
+                    ]}>
+                    <Text style={styles.modalDeleteButtonText}>
+                      {isDeletingBlock ? 'Deleting…' : 'Delete series'}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : editingBlock ? (
+                <>
+                  <FixedScheduleForm
+                    accessToken={accessToken}
+                    block={editingBlock}
+                    mode="edit"
+                    onCancel={() => setEditingBlock(null)}
+                    onUpdated={handleFixedBlockUpdated}
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setIsConfirmingDelete(true)}
+                    style={({ pressed }) => [
+                      styles.modalDeleteButton,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.modalDeleteButtonText}>
+                      Delete schedule
+                    </Text>
+                  </Pressable>
+                </>
+              ) : null}
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -503,6 +726,19 @@ const styles = {
   refreshButtonText: {
     color: colors.accent,
     fontSize: 11,
+    fontWeight: '700' as const,
+  },
+  addScheduleButton: {
+    alignSelf: 'flex-start' as const,
+    minHeight: 40,
+    justifyContent: 'center' as const,
+    borderRadius: 10,
+    backgroundColor: colors.accentLight,
+    paddingHorizontal: 12,
+  },
+  addScheduleButtonText: {
+    color: colors.accent,
+    fontSize: 12,
     fontWeight: '700' as const,
   },
   weekNavigation: {
@@ -629,6 +865,80 @@ const styles = {
   error: {
     color: '#B42318',
     fontSize: 13,
+  },
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: 'center' as const,
+    backgroundColor: 'rgba(24, 34, 51, 0.48)',
+    padding: 18,
+  },
+  modalScrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center' as const,
+  },
+  modalPanel: {
+    width: '100%' as const,
+    maxWidth: 520,
+    alignSelf: 'center' as const,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
+    padding: 18,
+    gap: 14,
+  },
+  modalTitle: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: '700' as const,
+  },
+  modalDescription: {
+    color: colors.muted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  modalActions: {
+    flexDirection: 'row' as const,
+    gap: 8,
+  },
+  modalSecondaryButton: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  modalSecondaryButtonText: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '700' as const,
+  },
+  modalCancelButton: {
+    minHeight: 44,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  modalCancelButtonText: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '700' as const,
+  },
+  modalDeleteButton: {
+    minHeight: 44,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#B42318',
+    paddingHorizontal: 14,
+  },
+  modalDeleteButtonText: {
+    color: '#B42318',
+    fontSize: 13,
+    fontWeight: '700' as const,
   },
   pressed: {
     opacity: 0.72,

@@ -21,6 +21,11 @@ def expand_fixed_block_occurrences(
             raise TypeError("repeat_until must be a date or None")
 
         duration = end - start
+        if frequency != "none" and end.date() != start.date():
+            end_on_start_date = datetime.combine(start.date(), end.time())
+            duration = end_on_start_date - start
+            if duration <= timedelta(0):
+                duration += timedelta(days=1)
         if frequency == "none":
             candidates = [start]
         elif frequency == "weekly":
@@ -52,3 +57,25 @@ def expand_fixed_block_occurrences(
                 occurrences.append((occurrence_start, occurrence_end))
 
     return sorted(occurrences)
+
+
+def expand_task_occurrence_dates(
+    start_date: date,
+    frequency: str,
+    repeat_days: list[int],
+    repeat_until: date | None,
+    from_date: date,
+    through_date: date,
+) -> list[date]:
+    if frequency not in {"daily", "weekly"}:
+        raise ValueError("frequency must be daily or weekly")
+
+    occurrence_date = max(start_date, from_date)
+    last_date = min(through_date, repeat_until) if repeat_until else through_date
+    dates = []
+    while occurrence_date <= last_date:
+        if frequency == "daily" or occurrence_date.isoweekday() in repeat_days:
+            dates.append(occurrence_date)
+        occurrence_date += timedelta(days=1)
+
+    return dates
